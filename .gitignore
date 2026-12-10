@@ -1,0 +1,26 @@
+# Local runtime and secrets
+.env
+.env.*
+!.env.example
+node_modules/
+__pycache__/
+*.pyc
+*.sqlite*
+*.db
+*.log
+*.bak
+.private/
+data/
+logs/
+backups/
+state/
+sessions/
+dist/
+build/
+target/
+coverage/
+*.apk
+*.aab
+*.pt
+*.safetensors
+PROJECT_AUDIT.html

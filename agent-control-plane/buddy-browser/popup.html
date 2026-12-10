@@ -1,0 +1,103 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Buddy</title>
+<style>
+  :root { color-scheme: dark; --bg: #111313; --surface: #191d1b; --surface2: #202523; --line: #303a35; --text: #f1f1e9;
+    --muted: #a7b0a8; --soft: #d7ded8; --mint: #b4d8bb; --amber: #e7c38c; --red: #e29b93; }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 340px; overflow-x: hidden; background: var(--bg); color: var(--text);
+    font: 13px/1.5 "Segoe UI Variable", "Aptos", Inter, system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 16px 12px; border-bottom: 1px solid var(--line); }
+  header img { flex: none; }
+  .name { font-size: 15px; font-weight: 700; letter-spacing: .01em; }
+  .who { min-width: 0; }
+  .sub { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill { margin-left: auto; font-size: 9.5px; text-transform: uppercase; letter-spacing: .07em; font-weight: 650;
+    padding: 4px 8px; border-radius: 999px; background: #253149; color: #d2deef; white-space: nowrap; }
+  .pill.ok { background: #23392c; color: #b9ddc2; }
+  .pill.warn { background: #3a3022; color: var(--amber); }
+  .pill.bad { background: #41232c; color: var(--red); }
+  .pill.off { background: var(--surface2); color: var(--muted); }
+  main { padding: 14px 16px 6px; }
+  .summary { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  .big { font-size: 15px; font-weight: 650; }
+  .meta { color: var(--muted); font-size: 11.5px; }
+  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #4a5650; }
+  .dot.on { background: var(--mint); box-shadow: 0 0 0 0 #b4d8bb88; animation: pulse 1.6s ease-out infinite; }
+  .dot.unknown { background: transparent; border: 1.5px dashed var(--muted); }
+  @keyframes pulse { to { box-shadow: 0 0 0 8px #b4d8bb00; } }
+  @media (prefers-reduced-motion: reduce) { .dot.on { animation: none; } }
+  .alert { margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 12px; background: #3a3022; color: #f3dfbd; }
+  .alert.bad { background: #41232c; color: #f5c9cf; }
+  .alert button { margin-top: 8px; }
+  h2 { margin: 16px 0 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 650; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .tab { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; text-align: left; border: 1px solid transparent;
+    border-radius: 9px; background: var(--surface); font-weight: 500; }
+  .tab:hover { border-color: var(--line); background: var(--surface2); }
+  .tab .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+  .tab .s { flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tab .s.on { color: var(--mint); font-weight: 650; }
+  .empty { margin: 0; padding: 10px; color: var(--muted); background: var(--surface); border-radius: 9px; font-size: 12px; }
+  label { display: block; font-weight: 600; font-size: 12px; color: var(--soft); }
+  input { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
+    background: #0e1110; color: var(--text); font: inherit; }
+  input::placeholder { color: #6f7a73; }
+  button { font: inherit; color: var(--text); cursor: pointer; border-radius: 9px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  .btn { padding: 8px 14px; font-weight: 650; border: 1px solid var(--line); background: var(--surface2); }
+  .btn:hover { filter: brightness(1.15); }
+  .btn.primary { width: 100%; background: var(--mint); border-color: var(--mint); color: #102016; }
+  .btn.danger { background: transparent; border-color: transparent; color: var(--red); padding-inline: 6px; }
+  .link { border: 0; background: none; padding: 0; color: var(--mint); text-decoration: underline; font-weight: 600; }
+  .field { margin-top: 14px; }
+  .actions { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+  .saved { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  ol { margin: 0; padding-left: 20px; display: grid; gap: 12px; }
+  ol li::marker { color: var(--muted); font-weight: 650; }
+  form h2 { margin-top: 0; }
+  #pairAlert { margin: 0 0 14px; }
+  .error { min-height: 1em; margin: 8px 0 0; color: var(--red); font-size: 12px; }
+  footer { margin-top: 10px; padding: 10px 16px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+  [hidden] { display: none !important; }
+</style>
+<body>
+<header>
+  <img src="icons/icon-32.png" width="28" height="28" alt="">
+  <div class="who"><div class="name">Buddy</div><div class="sub">Local ChatGPT activity</div></div>
+  <span class="pill off" id="pill">Checking</span>
+</header>
+<main>
+  <section id="live" hidden>
+    <div class="summary" role="status" aria-live="polite">
+      <span class="dot" id="sumDot"></span>
+      <div><div class="big" id="summary">Checking ChatGPT tabs</div><div class="meta" id="meta"></div></div>
+    </div>
+    <div class="alert" id="alert" hidden><span id="alertText"></span><br><button class="btn" id="alertAction" type="button" hidden></button></div>
+    <h2>ChatGPT tabs</h2>
+    <ul id="tabs"></ul>
+    <p class="empty" id="empty" hidden>No ChatGPT tab is open in this browser profile.</p>
+    <div class="field"><label for="profile">Profile name <span class="saved" id="saved" aria-live="polite"></span></label>
+      <input id="profile" maxlength="40" placeholder="e.g. Work" autocomplete="off"></div>
+    <div class="actions">
+      <button class="btn" id="refresh" type="button">Refresh now</button>
+      <button class="btn danger" id="disconnect" type="button">Disconnect</button>
+    </div>
+  </section>
+  <form id="pair" hidden>
+    <div class="alert bad" id="pairAlert" hidden>Buddy no longer accepts this browser's pairing code. It was probably changed on the dashboard. Paste the new code below.</div>
+    <h2 id="pairTitle">Connect this browser</h2>
+    <ol>
+      <li>In Buddy, open <b>Agents</b> and select <b>Show pairing code</b>.<br><button class="link" id="openDash" type="button">Open Buddy</button></li>
+      <li><label for="token">Paste the pairing code</label><input id="token" autocomplete="off" spellcheck="false" placeholder="64-character code"></li>
+      <li><label for="label">Name this browser profile (optional)</label><input id="label" maxlength="40" placeholder="e.g. Work" autocomplete="off"></li>
+    </ol>
+    <p class="error" id="pairError" role="alert"></p>
+    <button class="btn primary" type="submit">Connect</button>
+  </form>
+</main>
+<footer>Buddy receives only tab numbers, whether ChatGPT is generating and since when. Titles and conversations stay in this browser.</footer>
+<script src="popup.js"></script>
+</body>
+</html>

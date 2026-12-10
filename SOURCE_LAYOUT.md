@@ -1,0 +1,1 @@
+This repository is a source-only snapshot of the local project. Runtime data, session files, credentials, generated outputs and machine-local context are excluded. The existing local project remains the authoritative working directory. For WhatsApp Agent, the agent-control-plane and openwa-control source trees are stored as ordinary directories here, not Windows junctions.
