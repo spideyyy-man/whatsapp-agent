@@ -1,0 +1,62 @@
+name: WhatsApp Agent CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'ci/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whatsapp-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: Windows regression and launcher syntax
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      BUDDY_NO_SERVER: '1'
+      WA_API_KEY: ''
+      JARVIS_OBSERVER_FILE: ''
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Validate Node.js version
+        shell: pwsh
+        run: |
+          node --version
+          node -e "const [major, minor, patch] = process.versions.node.split('.').map(Number); if (major < 22 || (major === 22 && (minor < 21 || (minor === 21 && patch < 1)))) process.exit(1)"
+
+      - name: Check PowerShell launcher syntax (no scripts executed)
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem -Recurse -File -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              Write-Error "Syntax errors in $($_.Name): $($errors.Count)" -ErrorAction Continue
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Run isolated regression tests
+        working-directory: agent-control-plane
+        shell: pwsh
+        run: npm test
