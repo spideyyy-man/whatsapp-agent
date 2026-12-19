@@ -99,13 +99,19 @@ try {
 
         if (-not (Test-LocalEndpoint 'http://127.0.0.1:11434/api/tags' 10) -and
             $ollamaCommand -and $now -gt $lastOllamaStart.AddMinutes(2)) {
-            try {
-                Start-Process -FilePath $ollamaCommand.Source -ArgumentList @('serve') -WindowStyle Hidden
-                $lastOllamaStart = $now
-                Write-WatchLog 'Ollama did not respond; attempted to start the local model service.'
-            } catch {
-                $lastOllamaStart = $now
-                Write-WatchLog 'Could not start the local model service.'
+            $lastOllamaStart = $now
+            # A slow API is not proof that the service stopped. Avoid repeated launches
+            # while Ollama (or another process) still owns its listening port.
+            $ollamaListener = @(Get-NetTCPConnection -State Listen -LocalPort 11434 -ErrorAction SilentlyContinue)
+            if ($ollamaListener.Count -gt 0) {
+                Write-WatchLog 'Ollama health check failed but port 11434 is listening; skipped duplicate launch.'
+            } else {
+                try {
+                    Start-Process -FilePath $ollamaCommand.Source -ArgumentList @('serve') -WindowStyle Hidden
+                    Write-WatchLog 'Ollama did not respond; attempted to start the local model service.'
+                } catch {
+                    Write-WatchLog 'Could not start the local model service.'
+                }
             }
         }
 
