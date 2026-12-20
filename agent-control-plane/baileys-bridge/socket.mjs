@@ -3,12 +3,12 @@ import path from "node:path";
 import { createConnection } from "./connection.mjs";
 
 // Explicit startup only. Caller must provide a private persistent volume.
-export async function createBaileysEngine({ sessionDir, logger, onError, onQr }) {
+export async function createBaileysEngine({ sessionDir, logger, onError, onQr, enableReadCompatibility = false }) {
   if (!sessionDir || !path.isAbsolute(sessionDir)) throw new Error("Absolute private session directory required");
   if (!logger || typeof logger.child !== "function") throw new Error("Compatible redacting logger required");
   await mkdir(sessionDir, { recursive: true, mode: 0o700 });
   const directory = await realpath(sessionDir);
-  const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = await import("@whiskeysockets/baileys");
+  const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage } = await import("@whiskeysockets/baileys");
   const { state, saveCreds } = await useMultiFileAuthState(directory);
   return createConnection({
     connect: async () => {
@@ -20,6 +20,8 @@ export async function createBaileysEngine({ sessionDir, logger, onError, onQr })
     },
     saveCredentials: saveCreds,
     isLoggedOut: error => error?.output?.statusCode === DisconnectReason.loggedOut,
-    onError
+    onError,
+    enableReadCompatibility,
+    downloadMedia: raw => downloadMediaMessage(raw, "stream", {})
   });
 }

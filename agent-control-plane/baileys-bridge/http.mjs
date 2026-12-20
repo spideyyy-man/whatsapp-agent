@@ -33,7 +33,7 @@ async function readMessageBody(req) {
   }
 }
 
-export function createBridgeServer({ engine, apiKey, messagePolicy }) {
+export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy }) {
   if (!engine || typeof apiKey !== "string" || apiKey.length < 32) {
     throw new Error("Engine and strong API key required");
   }
@@ -42,13 +42,15 @@ export function createBridgeServer({ engine, apiKey, messagePolicy }) {
   const enabled = ["getChats", "consumeApproval", "sendText", "audit"].every(
     key => typeof messagePolicy?.[key] === "function"
   );
+  const streams = new Set();
   return createServer(async (req, res) => {
     const reply = (status, body) => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify(body));
     };
     try {
-      const route = new URL(req.url, "http://localhost").pathname;
+      const url = new URL(req.url, "http://localhost");
+      const route = url.pathname;
       if (req.method === "GET" && route === "/health") {
         return reply(200, healthPayload(engine.state));
       }
@@ -59,6 +61,67 @@ export function createBridgeServer({ engine, apiKey, messagePolicy }) {
       if (req.method === "GET" && ["/api/session/getHostNumber", "/api/session/getMe"].includes(route)) {
         const account = accountPayload(engine.user);
         return account ? reply(200, account) : reply(503, { error: "not_ready" });
+      }
+      if (["/api/chats/getAll", "/api/events", "/api/media/decrypt"].includes(route)) {
+        if (req.headers.origin) return reply(403, { error: "origin_not_allowed" });
+        if (!readPolicy) return reply(503, { error: "read_policy_unavailable" });
+        const owner = normalizeAccountId(engine.user?.id);
+        const stillReady = () => Boolean(owner && engine.state === "open" && normalizeAccountId(engine.user?.id) === owner);
+        if (!stillReady()) return reply(503, { error: "not_ready" });
+        if (req.method === "GET" && route === "/api/chats/getAll") {
+          const rows = chatRows(await readPolicy.getChats(owner)).filter(row => row.id !== owner);
+          if (!stillReady()) return reply(503, { error: "not_ready" });
+          return reply(200, { data: rows.slice(0, 1000) });
+        }
+        if (req.method === "GET" && route === "/api/events") {
+          if (url.searchParams.get("topics") !== "message.any" ||
+              !String(req.headers.accept || "").includes("text/event-stream")) {
+            return reply(400, { error: "unsupported_event_topic" });
+          }
+          if (streams.size >= 4) return reply(429, { error: "stream_limit" });
+          let unsubscribe, timer, closed = false;
+          const cleanup = () => {
+            if (closed) return;
+            closed = true; clearInterval(timer); streams.delete(res);
+            try { unsubscribe?.(); } catch {}
+          };
+          const send = data => {
+            if (closed) return;
+            if (data === null || !stillReady()) { cleanup(); res.end(); return; }
+            if (!res.write(data)) { cleanup(); res.destroy(); }
+          };
+          unsubscribe = readPolicy.subscribeSelfEvents(owner, frame => {
+            if (frame === null) return send(null);
+            if (typeof frame === "string" && frame.length <= 24000 && !/[\r\n]/.test(frame)) {
+              send("event: message.any\ndata: " + frame + "\n\n");
+            }
+          });
+          if (!stillReady()) { cleanup(); return reply(503, { error: "not_ready" }); }
+          streams.add(res);
+          res.once("close", cleanup);
+          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+          res.flushHeaders();
+          send(": connected\n\n");
+          if (!closed) {
+            timer = setInterval(() => send(": heartbeat\n\n"), 15000);
+            timer.unref?.();
+          }
+          return;
+        }
+        if (req.method === "POST" && route === "/api/media/decrypt") {
+          const payload = await readMessageBody(req);
+          if (payload.error) return reply(payload.status, { error: payload.error });
+          const id = payload.body?.message?.id;
+          if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return reply(400, { error: "invalid_message_id" });
+          if (!stillReady() || !req.complete || res.destroyed) return reply(503, { error: "not_ready" });
+          const data = await readPolicy.decryptSelfMedia(owner, id);
+          if (!stillReady()) return reply(503, { error: "not_ready" });
+          if (typeof data !== "string" || !data.startsWith("data:audio/ogg;base64,") || data.length > 700000) {
+            return reply(404, { error: "media_unavailable" });
+          }
+          return reply(200, { data });
+        }
+        return reply(405, { error: "method_not_allowed" });
       }
       if (req.method === "POST" && route === "/api/messages/sendText") {
         if (req.headers.origin) return reply(403, { error: "origin_not_allowed" });

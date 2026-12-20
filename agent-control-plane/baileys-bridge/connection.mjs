@@ -1,12 +1,15 @@
+import { createReadModel } from "./read-model.mjs";
 import { normalizeAccountId } from "./compat.mjs";
 import { MAX_TEXT, validateText } from "../whatsapp-gateway.mjs";
 
 // Dependency injection keeps lifecycle tests independent of WhatsApp and disk.
 export function createConnection({ connect, saveCredentials, isLoggedOut,
-  onError = () => {}, schedule = setTimeout, cancel = clearTimeout }) {
+  onError = () => {}, schedule = setTimeout, cancel = clearTimeout, enableReadCompatibility = false, downloadMedia }) {
   let socket, timer, pending, generation = 0, attempts = 0;
   let state = "close", stopped = true;
   let writes = Promise.resolve();
+  const readModel = enableReadCompatibility ? createReadModel() : null;
+  const currentAccount = () => state === "open" ? normalizeAccountId(socket?.user?.id) : "";
   const report = () => { try { onError(new Error("Bridge operation failed")); } catch {} };
   function retry() {
     if (stopped || timer != null) return;
@@ -27,15 +30,30 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
         const s = await connect();
         if (stopped || token !== generation) { dispose(s); return; }
         socket = s;
+        if (readModel) {
+          const active = fn => payload => {
+            if (socket === s && !stopped && state === "open") {
+              try { fn(currentAccount(), payload); } catch { report(); }
+            }
+          };
+          s.ev.on("chats.upsert", active(readModel.updateChats));
+          s.ev.on("chats.update", active(readModel.updateChats));
+          s.ev.on("chats.delete", active(readModel.deleteChats));
+          s.ev.on("messages.upsert", active(readModel.ingest));
+        }
         s.ev.on("creds.update", () => {
           if (socket !== s || stopped) return;
           writes = writes.then(() => saveCredentials()).catch(report);
         });
         s.ev.on("connection.update", update => {
           if (socket !== s || stopped) return;
-          if (update.connection === "open") { state = "open"; attempts = 0; }
+          if (update.connection === "open") {
+            if (state !== "open") { state = "open"; readModel?.reset(currentAccount()); }
+            attempts = 0;
+          }
           if (update.connection === "close") {
             socket = undefined;
+            readModel?.reset();
             state = "close";
             if (isLoggedOut(update.lastDisconnect?.error)) {
               stopped = true;
@@ -55,6 +73,22 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
   return {
     get state() { return state; },
     get user() { return state === "open" ? socket?.user : undefined; },
+    getChats(account) {
+      if (!readModel || account !== currentAccount()) throw new Error("Chat directory unavailable");
+      return readModel.getChats(account);
+    },
+    subscribeSelfEvents(account, callback) {
+      if (!readModel || account !== currentAccount()) throw new Error("Event stream unavailable");
+      return readModel.subscribe(account, callback);
+    },
+    async decryptSelfMedia(account, id) {
+      if (!readModel || account !== currentAccount() || typeof downloadMedia !== "function") return null;
+      const active = socket;
+      return readModel.decrypt(account, id, raw => {
+        if (active !== socket || account !== currentAccount()) throw new Error("Media unavailable");
+        return downloadMedia(raw);
+      });
+    },
     // Internal transport only: HTTP callers cannot access this engine directly.
     // The policy layer must consume the owner's approval before calling it.
     async sendText({ account, jid, text }) {
@@ -83,6 +117,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
       timer = undefined;
       const s = socket;
       socket = undefined;
+      readModel?.reset();
       state = "close";
       dispose(s);
       await pending;
