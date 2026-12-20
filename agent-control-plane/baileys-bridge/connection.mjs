@@ -1,3 +1,6 @@
+import { normalizeAccountId } from "./compat.mjs";
+import { MAX_TEXT, validateText } from "../whatsapp-gateway.mjs";
+
 // Dependency injection keeps lifecycle tests independent of WhatsApp and disk.
 export function createConnection({ connect, saveCredentials, isLoggedOut,
   onError = () => {}, schedule = setTimeout, cancel = clearTimeout }) {
@@ -52,6 +55,21 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
   return {
     get state() { return state; },
     get user() { return state === "open" ? socket?.user : undefined; },
+    // Internal transport only: HTTP callers cannot access this engine directly.
+    // The policy layer must consume the owner's approval before calling it.
+    async sendText({ account, jid, text }) {
+      const active = socket;
+      if (stopped || state !== "open" || !active || typeof active.sendMessage !== "function" ||
+          !account || normalizeAccountId(active.user?.id) !== account ||
+          !/^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(jid) ||
+          normalizeAccountId(jid) === account || typeof text !== "string" ||
+          text.length > MAX_TEXT || validateText(text).text !== text) {
+        throw new Error("Message transport unavailable or invalid");
+      }
+      const result = await active.sendMessage(jid, { text });
+      if (socket !== active || stopped || state !== "open") throw new Error("Message outcome uncertain");
+      return result;
+    },
     async start() {
       if (!stopped) return;
       stopped = false;

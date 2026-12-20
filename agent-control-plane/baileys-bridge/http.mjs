@@ -104,7 +104,7 @@ export function createBridgeServer({ engine, apiKey, messagePolicy }) {
         if (engine.state !== "open" || normalizeAccountId(engine.user?.id) !== account) {
           return reply(503, { error: "not_ready" });
         }
-        const result = sendResult(await messagePolicy.sendText({ account, jid: intent.jid, text: intent.text }));
+        const result = sendResult(await messagePolicy.sendText({ account, jid: intent.jid, text: intent.text }, approvalId));
         return reply(result.success ? 200 : 502, result);
       }
       return reply(404, { error: "not_implemented" });
