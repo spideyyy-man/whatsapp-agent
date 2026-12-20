@@ -1,0 +1,33 @@
+name: Synthetic checkpoint validation
+on:
+  push:
+    branches:
+      - 'mock/cloud-recovery-20261220'
+    paths:
+      - 'cloud-prep-mock-v1/mock-checkpoint.mjs'
+      - 'cloud-prep-mock-v1/mock-checkpoint.test.mjs'
+      - '.github/workflows/mock-checkpoint.yml'
+permissions:
+  contents: read
+jobs:
+  checkpoint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cloud-prep-mock-v1/recovery.mjs
+            cloud-prep-mock-v1/mock-checkpoint.mjs
+            cloud-prep-mock-v1/mock-checkpoint.test.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+      - name: Confirm original recovery module
+        working-directory: cloud-prep-mock-v1
+        run: echo '990ab4f55bf0267c486870c6fdccf5738e840065eb51a71c9021e5ee47e2441  recovery.mjs' | sha256sum -c -
+      - name: Run checkpoint tests only
+        working-directory: cloud-prep-mock-v1
+        run: env -u NODE_OPTIONS -u NODE_PATH node --test mock-checkpoint.test.mjs
