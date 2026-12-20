@@ -6,7 +6,6 @@ on:
     paths:
       - 'cloud-prep-mock-v1/recovery.mjs'
       - 'cloud-prep-mock-v1/recovery.test.mjs'
-      - '.github/workflows/mock-recovery.yml'
 permissions:
   contents: read
 jobs:
@@ -28,7 +27,7 @@ jobs:
         shell: bash
         working-directory: cloud-prep-mock-v1
         run: |
-          printf '%s\n' '990ab4f55bf0267c486870c6fdccf5738e840065eb51a71c9021e5ee47e2441  recovery.mjs' '33fa4593ee600995b33d16c0cf2e5d636f2a714d7fe00966d64d94caf180f2fd  recovery.test.mjs' | sha256sum -c -
+          printf '%s\n' '990ab4f55bf0267c486870c6fdccef5738e840065eb51a71c9021e5ee47e2441  recovery.mjs' '33fa4593ee600995b33d16c0cf2e5d636f2a714d7fe00966d64d94caf180f2fd  recovery.test.mjs' | sha256sum --strict -c -
       - name: Run only the four isolated mock tests
         working-directory: cloud-prep-mock-v1
         shell: bash
