@@ -1,0 +1,35 @@
+name: Isolated mock recovery
+on:
+  push:
+    branches:
+      - 'mock/cloud-recovery-20261220'
+    paths:
+      - 'cloud-prep-mock-v1/recovery.mjs'
+      - 'cloud-prep-mock-v1/recovery.test.mjs'
+      - '.github/workflows/mock-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  recovery-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cloud-prep-mock-v1/recovery.mjs
+            cloud-prep-mock-v1/recovery.test.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+      - name: Verify reviewed source hashes
+        shell: bash
+        working-directory: cloud-prep-mock-v1
+        run: |
+          printf '%s\n' '990ab4f55bf0267c486870c6fdccf5738e840065eb51a71c9021e5ee47e2441  recovery.mjs' '33fa4593ee600995b33d16c0cf2e5d636f2a714d7fe00966d64d94caf180f2fd  recovery.test.mjs' | sha256sum -c -
+      - name: Run only the four isolated mock tests
+        working-directory: cloud-prep-mock-v1
+        shell: bash
+        run: env -u NODE_OPTIONS -u NODE_PATH node --test recovery.test.mjs
