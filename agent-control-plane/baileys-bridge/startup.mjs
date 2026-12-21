@@ -21,9 +21,9 @@ export function validatePreviewConfig(config) {
 
 // verifyPrivateDirectory must be supplied by trusted local code and validate
 // the dedicated volume's ownership/ACLs. No API key or session contents logged.
-export async function startLocalPreview(config, {
+async function startPreview(config, {
   verifyPrivateDirectory, sessionKey, logger, audit, confirmOwner = createTerminalOwnerConfirmation(),
-  createEngine = createBaileysEngine, listen = listenBridge
+  createEngine = createBaileysEngine, listen = listenBridge, jarvisGatewayToken
 } = {}) {
   const safe = validatePreviewConfig(config);
   if (typeof verifyPrivateDirectory !== "function" || typeof audit !== "function" ||
@@ -59,7 +59,7 @@ export async function startLocalPreview(config, {
       decryptSelfMedia(account, id) { return allowed() && account === safe.owner ? engine.decryptSelfMedia(account, id) : null; },
       sendText(intent) { if (!allowed() || intent.account !== safe.owner) throw new Error("Owner account unavailable"); return engine.sendText(intent); }
     };
-    runtime = createBridgeRuntime({ engine: guarded, apiKey: safe.apiKey, confirmOwner, audit, enableReadCompatibility: true });
+    runtime = createBridgeRuntime({ engine: guarded, apiKey: safe.apiKey, confirmOwner, audit, enableReadCompatibility: true, jarvisGatewayToken });
     server = runtime.server;
     // Bind loopback before starting connection so port conflicts cannot start sessions.
     await listen(server, safe.port);
@@ -73,10 +73,15 @@ export async function startLocalPreview(config, {
   }
 }
 
+// Local preview never exposes the JARVIS compatibility surface.
+export function startLocalPreview(config, { jarvisGatewayToken: _unused, ...providers } = {}) {
+  return startPreview(config, providers);
+}
+
 // Explicit headless-compatible composition. The owner device's proof callback
 // must be wired by trusted host code; the bridge still binds to loopback.
 // Never downgrade to terminal approval or a supplied boolean callback here.
-export function startSignedOwnerPreview(config, { signedOwner, ...providers } = {}) {
+function signedPreview(config, { signedOwner, ...providers } = {}) {
   const safe = validatePreviewConfig(config);
   const confirmOwner = createSignedOwnerConfirmation({
     owner: safe.owner,
@@ -85,5 +90,19 @@ export function startSignedOwnerPreview(config, { signedOwner, ...providers } = 
     requestProof: signedOwner?.requestProof,
     timeoutMs: signedOwner?.timeoutMs
   });
-  return startLocalPreview(config, { ...providers, confirmOwner });
+  return startPreview(config, { ...providers, confirmOwner });
+}
+
+export function startSignedOwnerPreview(config, { jarvisGatewayToken: _unused, ...providers } = {}) {
+  return signedPreview(config, providers);
+}
+
+// The gateway token can only search named existing individuals and request a
+// single send with fresh signed consent. Never enable the old OpenWA port.
+export function startJarvisSignedOwnerPreview(config, { jarvisGatewayToken, ...providers } = {}) {
+  const safe = validatePreviewConfig(config);
+  if (typeof jarvisGatewayToken !== "string" || jarvisGatewayToken.length < 32 || jarvisGatewayToken === safe.apiKey) {
+    throw new Error("Independent JARVIS gateway token required");
+  }
+  return signedPreview(config, { ...providers, jarvisGatewayToken });
 }

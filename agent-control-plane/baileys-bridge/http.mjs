@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { healthPayload, accountPayload, normalizeAccountId } from "./compat.mjs";
 import { parseTextRequest, sendResult } from "./message-contract.mjs";
-import { MAX_TEXT, validateText, chatRows, RateLimit } from "../whatsapp-gateway.mjs";
+import { MAX_TEXT, validateText, chatRows, findContacts, RateLimit } from "../whatsapp-gateway.mjs";
 
 const digest = value => createHash("sha256").update(value).digest();
 
@@ -33,7 +33,7 @@ async function readMessageBody(req) {
   }
 }
 
-export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy }) {
+export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, jarvis }) {
   if (!engine || typeof apiKey !== "string" || apiKey.length < 32) {
     throw new Error("Engine and strong API key required");
   }
@@ -42,7 +42,43 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy }
   const enabled = ["getChats", "consumeApproval", "sendText", "audit"].every(
     key => typeof messagePolicy?.[key] === "function"
   );
+  if (jarvis !== undefined && (!enabled || typeof jarvis.token !== "string" || jarvis.token.length < 32 ||
+      jarvis.token === apiKey || typeof jarvis.requestApproval !== "function")) throw new Error("Independent JARVIS gateway credentials and owner approval required");
+  const gatewayExpected = jarvis && digest(jarvis.token);
+  const promptLimiter = new RateLimit();
   const streams = new Set();
+  const currentAccount = () => engine.state === "open" ? normalizeAccountId(engine.user?.id) : "";
+  const parse = body => {
+    const parsed = parseTextRequest(body);
+    const checked = parsed && validateText(parsed.text);
+    return parsed && !checked.error && parsed.text.length <= MAX_TEXT &&
+      /^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(parsed.jid) ? { jid: parsed.jid, text: checked.text } : null;
+  };
+  const validApprovalId = value => typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
+  // Both public API and the optional JARVIS adapter use the SAME send quota and
+  // approval-consumption function. No transport call is possible before this gate.
+  async function dispatch(req, res, reply, parsed, approvalId, account, legacy = false) {
+    if (!account || currentAccount() !== account) return reply(503, { error: "not_ready" });
+    const recipient = normalizeAccountId(parsed.jid);
+    const rows = chatRows(await messagePolicy.getChats(account));
+    const contact = rows.find(row => row.id === recipient);
+    if (recipient === account || !contact) return reply(403, { error: "recipient_not_allowed" });
+    if (currentAccount() !== account) return reply(503, { error: "not_ready" });
+    if (!req.complete || res.destroyed) return;
+    if (limiter.check()) return reply(429, { error: "rate_limited" });
+    const intent = Object.freeze({ account, jid: parsed.jid, text: parsed.text, approvalId });
+    if (messagePolicy.consumeApproval(intent) !== true) return reply(403, { error: "approval_required" });
+    // Reserve before dispatch, including ambiguous failures. No await between
+    // checking and reserving the in-process rate limit.
+    limiter.record();
+    if (messagePolicy.audit({ event: "send_attempt", chars: parsed.text.length }) !== true) {
+      return reply(503, { error: "audit_unavailable" });
+    }
+    if (currentAccount() !== account) return reply(503, { error: "not_ready" });
+    const result = sendResult(await messagePolicy.sendText({ account, jid: intent.jid, text: intent.text }, approvalId));
+    if (legacy) return result.success ? reply(200, { ok: true, to: contact.name }) : reply(502, { error: "message_not_confirmed" });
+    return reply(result.success ? 200 : 502, result);
+  }
   return createServer(async (req, res) => {
     const reply = (status, body) => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -53,6 +89,49 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy }
       const route = url.pathname;
       if (req.method === "GET" && route === "/health") {
         return reply(200, healthPayload(engine.state));
+      }
+      // Legacy JARVIS send-only compatibility: never expose an approval token,
+      // private key, session, general chat listing, events or media to this token.
+      if (route.startsWith("/api/gateway/")) {
+        if (!jarvis || !gatewayExpected) return reply(404, { error: "not_implemented" });
+        if (req.headers.origin) return reply(403, { error: "origin_not_allowed" });
+        const token = req.headers["x-gateway-token"];
+        if (typeof token !== "string" || !timingSafeEqual(digest(token), gatewayExpected)) return reply(401, { error: "unauthorized" });
+        if (req.method === "GET" && route === "/api/gateway/whatsapp/contacts") {
+          const q = url.searchParams.get("q") || "";
+          if (!q.trim() || q.length > 80) return reply(400, { error: "invalid_query" });
+          const account = currentAccount();
+          if (!account) return reply(503, { error: "not_ready" });
+          const rows = chatRows(await messagePolicy.getChats(account)).filter(row => row.id !== account);
+          if (currentAccount() !== account) return reply(503, { error: "not_ready" });
+          const matches = findContacts(rows, q).map(({ id, name }) => ({ id, name }));
+          return reply(200, { matches });
+        }
+        if (req.method === "POST" && route === "/api/gateway/whatsapp/send") {
+          const payload = await readMessageBody(req);
+          if (payload.error) return reply(payload.status, { error: payload.error });
+          const body = payload.body;
+          if (!body || typeof body !== "object" || Array.isArray(body) ||
+              Object.keys(body).some(k => !["to", "text", "source"].includes(k)) ||
+              (body.source !== undefined && body.source !== "jarvis")) return reply(400, { error: "invalid_message" });
+          const parsed = parse({ to: body.to, content: body.text });
+          // Legacy client always submits canonical chat IDs from the lookup.
+          if (!parsed || normalizeAccountId(parsed.jid) !== body.to) return reply(400, { error: "invalid_message" });
+          const account = currentAccount();
+          if (!account) return reply(503, { error: "not_ready" });
+          const rows = chatRows(await messagePolicy.getChats(account));
+          if (body.to === account || !rows.some(row => row.id === body.to)) return reply(403, { error: "recipient_not_allowed" });
+          if (currentAccount() !== account) return reply(503, { error: "not_ready" });
+          if (!req.complete || res.destroyed) return;
+          if (limiter.check() || promptLimiter.check()) return reply(429, { error: "rate_limited" });
+          promptLimiter.record();
+          // Trusted runtime issues only after independent signed consent; the
+          // JARVIS token and client arguments alone can never mint a grant.
+          const approvalId = await jarvis.requestApproval({ to: body.to, content: parsed.text });
+          if (!validApprovalId(approvalId)) return reply(403, { error: "approval_required" });
+          return await dispatch(req, res, reply, parsed, approvalId, account, true);
+        }
+        return reply(404, { error: "not_implemented" });
       }
       const supplied = req.headers["x-api-key"];
       if (typeof supplied !== "string" || !timingSafeEqual(digest(supplied), expected)) {
@@ -128,47 +207,11 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy }
         if (!enabled) return reply(503, { error: "message_policy_unavailable" });
         const payload = await readMessageBody(req);
         if (payload.error) return reply(payload.status, { error: payload.error });
-        const parsed = parseTextRequest(payload.body);
-        const checked = parsed && validateText(parsed.text);
-        if (!parsed || checked.error || parsed.text.length > MAX_TEXT ||
-            !/^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(parsed.jid)) {
-          return reply(400, { error: "invalid_message" });
-        }
+        const parsed = parse(payload.body);
+        if (!parsed) return reply(400, { error: "invalid_message" });
         const approvalId = payload.body?.approvalId;
-        if (typeof approvalId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(approvalId)) {
-          return reply(403, { error: "approval_required" });
-        }
-        const account = normalizeAccountId(engine.user?.id);
-        if (engine.state !== "open" || !account) return reply(503, { error: "not_ready" });
-        const recipient = normalizeAccountId(parsed.jid);
-        // getChats supplies the current account's trusted OpenWA-compatible
-        // chat rows (including self/group metadata); never client-provided rows.
-        const rows = await messagePolicy.getChats(account);
-        if (recipient === account || !chatRows(rows).some(row => row.id === recipient)) {
-          return reply(403, { error: "recipient_not_allowed" });
-        }
-        // A reconnect/account switch while fetching the allowlist invalidates it.
-        if (engine.state !== "open" || normalizeAccountId(engine.user?.id) !== account) {
-          return reply(503, { error: "not_ready" });
-        }
-        if (!req.complete || res.destroyed) return;
-        if (limiter.check()) return reply(429, { error: "rate_limited" });
-        const intent = Object.freeze({ account, jid: parsed.jid, text: checked.text, approvalId });
-        // Synchronous atomic consume: a promise or truthy object is not approval.
-        if (messagePolicy.consumeApproval(intent) !== true) {
-          return reply(403, { error: "approval_required" });
-        }
-        // Reserve before dispatch, including ambiguous failures. No await between
-        // checking and reserving the in-process rate limit.
-        limiter.record();
-        if (messagePolicy.audit({ event: "send_attempt", chars: checked.text.length }) !== true) {
-          return reply(503, { error: "audit_unavailable" });
-        }
-        if (engine.state !== "open" || normalizeAccountId(engine.user?.id) !== account) {
-          return reply(503, { error: "not_ready" });
-        }
-        const result = sendResult(await messagePolicy.sendText({ account, jid: intent.jid, text: intent.text }, approvalId));
-        return reply(result.success ? 200 : 502, result);
+        if (!validApprovalId(approvalId)) return reply(403, { error: "approval_required" });
+        return await dispatch(req, res, reply, parsed, approvalId, currentAccount());
       }
       return reply(404, { error: "not_implemented" });
     } catch {

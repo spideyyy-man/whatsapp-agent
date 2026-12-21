@@ -77,3 +77,29 @@ single-writer guarantee and backup/restore still require host verification.
 The branch's Linux CI checks only temporary synthetic fixtures; it does not
 certify any external hosting volume. Windows still requires an independent
 ACL verifier. Neither helper installs a launcher or provisions hosting.
+
+## JARVIS gateway compatibility (signed preview only)
+
+The existing JARVIS client (backend/jarvis/tools/whatsapp.py) speaks
+GET /api/gateway/whatsapp/contacts?q=... and POST /api/gateway/whatsapp/send
+with X-Gateway-Token and {to,text,source:"jarvis"}. The optional
+startJarvisSignedOwnerPreview composition implements only those two routes;
+it requires a separate gateway token, pinned owner public key and trusted
+signed proof provider. It listens on the existing dedicated loopback preview
+port, not the OpenWA/control-plane ports. The gateway token cannot access
+the API-key routes or obtain approval IDs.
+
+The JARVIS app continues its own per-message approval. Its current name lookup
+can re-resolve before execution; the separate signed bridge prompt always
+shows the exact recipient JID and entire normalized message, and will not send
+without a valid signature. The bridge checks named existing individual chats
+again immediately before dispatch, shares the original send quota across both
+API surfaces, and bounds the number of approval prompts as well. No request
+body can provide a grant or indicate that a JARVIS approval is sufficient.
+The legacy response is only {ok:true,to:name}. There is no automatic retry.
+
+No JARVIS main-branch edits are needed to use its existing configurable
+gateway URL/token file later, but do not switch its configuration during CI.
+The current approval UI has not been upgraded to become the external signer;
+the separate trusted proof provider and transport still require enrollment and
+operator review. Synthetic tests exercise the exact client's HTTP contract.
