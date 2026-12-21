@@ -10,7 +10,7 @@ const cfg = { mode: "local-preview", allowLive: true, owner: "000001@c.us", apiK
 const intent = { account: cfg.owner, jid: "000002@s.whatsapp.net", recipientName: "Fixture\u001b[2J", text: "Test\n\u202e" };
 
 test("dependency contract requires the pinned API shape without importing a live socket", () => {
-  const fixture = { default() {}, useMultiFileAuthState() {}, downloadMediaMessage() {}, DisconnectReason: { loggedOut: 401 } };
+  const fixture = { default() {}, downloadMediaMessage() {}, BufferJSON: { replacer() {}, reviver() {} }, proto: { Message: { AppStateSyncKeyData: { fromObject() {} } } }, DisconnectReason: { loggedOut: 401 } };
   assert.doesNotThrow(() => verifyBaileysExports(fixture));
   assert.throws(() => verifyBaileysExports({ ...fixture, downloadMediaMessage: undefined }), /API mismatch/);
 });
@@ -46,10 +46,11 @@ function fakeEngine(account = cfg.owner) {
     getChats: () => [{ id: "000002@c.us", name: "Fixture" }], sendText: async () => ({ key: { id: "test-message-id" } }),
     subscribeSelfEvents: () => () => {}, decryptSelfMedia: async () => null };
 }
-const options = engine => ({ verifyPrivateDirectory: async () => true, logger: { child() {} }, audit: () => true, confirmOwner: () => true, createEngine: async () => engine, listen: server => listenBridge(server, 0) });
+const options = engine => ({ verifyPrivateDirectory: async () => true, sessionKey: Buffer.alloc(32, 3), logger: { child() {} }, audit: () => true, confirmOwner: () => true, createEngine: async () => engine, listen: server => listenBridge(server, 0) });
 
 test("startup validates storage and listener before fake connection opens", async () => {
   const engine = fakeEngine();
+  await assert.rejects(startLocalPreview(cfg, { ...options(engine), sessionKey: undefined }), /safety providers/);
   await assert.rejects(startLocalPreview(cfg, { ...options(engine), verifyPrivateDirectory: async () => false }), /storage/);
   assert.equal(engine.starts, 0);
   await assert.rejects(startLocalPreview(cfg, { ...options(engine), listen: async () => { throw new Error("port conflict"); } }), /startup failed/);

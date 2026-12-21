@@ -21,12 +21,12 @@ export function validatePreviewConfig(config) {
 // verifyPrivateDirectory must be supplied by trusted local code and validate
 // the dedicated volume's ownership/ACLs. No API key or session contents logged.
 export async function startLocalPreview(config, {
-  verifyPrivateDirectory, logger, audit, confirmOwner = createTerminalOwnerConfirmation(),
+  verifyPrivateDirectory, sessionKey, logger, audit, confirmOwner = createTerminalOwnerConfirmation(),
   createEngine = createBaileysEngine, listen = listenBridge
 } = {}) {
   const safe = validatePreviewConfig(config);
   if (typeof verifyPrivateDirectory !== "function" || typeof audit !== "function" ||
-      typeof confirmOwner !== "function" || !logger || typeof logger.child !== "function") throw new Error("Local safety providers required");
+      typeof confirmOwner !== "function" || !Buffer.isBuffer(sessionKey) || sessionKey.length !== 32 || !logger || typeof logger.child !== "function") throw new Error("Local safety providers required");
   if (await verifyPrivateDirectory(safe.sessionDir) !== true) throw new Error("Private session storage unverified");
   let engine, runtime, server;
   let stopping = false;
@@ -47,7 +47,7 @@ export async function startLocalPreview(config, {
     }
   })();
   try {
-    engine = await createEngine({ sessionDir: safe.sessionDir, logger, enableReadCompatibility: true,
+    engine = await createEngine({ sessionDir: safe.sessionDir, owner: safe.owner, sessionKey, logger, enableReadCompatibility: true,
       // Pairing is intentionally not part of preview startup: no QR output.
       onQr: () => { void stop().catch(() => {}); } });
     const guarded = {

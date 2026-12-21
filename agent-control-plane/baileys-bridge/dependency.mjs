@@ -5,9 +5,11 @@ import { dirname, join } from "node:path";
 
 export const EXPECTED_BAILEYS = "7.2.4";
 export function verifyBaileysExports(mod) {
-  for (const name of ["default", "useMultiFileAuthState", "downloadMediaMessage"]) {
+  for (const name of ["default", "downloadMediaMessage"]) {
     if (typeof mod?.[name] !== "function") throw new Error("Baileys API mismatch: " + name);
   }
+  if (typeof mod?.BufferJSON?.replacer !== "function" || typeof mod?.BufferJSON?.reviver !== "function" ||
+      typeof mod?.proto?.Message?.AppStateSyncKeyData?.fromObject !== "function") throw new Error("Baileys auth codec API mismatch");
   if (!Number.isFinite(mod?.DisconnectReason?.loggedOut)) throw new Error("Baileys disconnect API unavailable");
 }
 export async function checkInstalledBaileys() {
