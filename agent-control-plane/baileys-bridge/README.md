@@ -116,3 +116,18 @@ Do not install the private key on the bridge or expose this callback as a model
 tool or unauthenticated endpoint. Neither key enrollment, authenticating a
 remote operator device nor the private transport is implemented in this module.
 CI uses generated disposable fixture key pairs and never stores real keys.
+
+## Restart-safe quota preview
+
+startDurableJarvisSignedOwnerPreview requires a separately provisioned,
+private quota directory (not the session directory or its ancestor/child)
+and independent 32-byte key. provisionRateLedger is explicit and requires
+operator authorization plus private-directory verification; it never replaces
+existing state. Missing, tampered, locked, malformed or unreadable quota state
+blocks startup, while write failures or backward clock movement fail closed.
+Both send endpoints share the same atomic send reservations and the JARVIS
+gateway has a separate prompt quota. Reservations count before dispatch even
+when delivery is ambiguous. No message text, recipient or approval ID is stored.
+The old local-preview compositions remain in-memory synthetic/local previews
+only. The durable variant is not production authorization: the real volume
+must prevent rollback or loss of quota records and be separately reviewed.

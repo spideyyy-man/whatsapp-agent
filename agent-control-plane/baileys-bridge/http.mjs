@@ -2,7 +2,9 @@ import { createServer } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { healthPayload, accountPayload, normalizeAccountId } from "./compat.mjs";
 import { parseTextRequest, sendResult } from "./message-contract.mjs";
-import { MAX_TEXT, validateText, chatRows, findContacts, RateLimit } from "../whatsapp-gateway.mjs";
+import { MAX_TEXT, validateText, chatRows, findContacts } from "../whatsapp-gateway.mjs";
+
+import { createMemoryRateLedger } from "./rate-ledger.mjs";
 
 const digest = value => createHash("sha256").update(value).digest();
 
@@ -33,19 +35,18 @@ async function readMessageBody(req) {
   }
 }
 
-export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, jarvis }) {
+export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, jarvis, rateLedger = createMemoryRateLedger() }) {
   if (!engine || typeof apiKey !== "string" || apiKey.length < 32) {
     throw new Error("Engine and strong API key required");
   }
   const expected = digest(apiKey);
-  const limiter = new RateLimit();
+  if (typeof rateLedger?.check !== "function" || typeof rateLedger?.reserve !== "function") throw new Error("Rate ledger required");
   const enabled = ["getChats", "consumeApproval", "sendText", "audit"].every(
     key => typeof messagePolicy?.[key] === "function"
   );
   if (jarvis !== undefined && (!enabled || typeof jarvis.token !== "string" || jarvis.token.length < 32 ||
       jarvis.token === apiKey || typeof jarvis.requestApproval !== "function")) throw new Error("Independent JARVIS gateway credentials and owner approval required");
   const gatewayExpected = jarvis && digest(jarvis.token);
-  const promptLimiter = new RateLimit();
   const streams = new Set();
   const currentAccount = () => engine.state === "open" ? normalizeAccountId(engine.user?.id) : "";
   const parse = body => {
@@ -65,12 +66,19 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, 
     if (recipient === account || !contact) return reply(403, { error: "recipient_not_allowed" });
     if (currentAccount() !== account) return reply(503, { error: "not_ready" });
     if (!req.complete || res.destroyed) return;
-    if (limiter.check()) return reply(429, { error: "rate_limited" });
+    try { if (await rateLedger.check("send") !== false) return reply(429, { error: "rate_limited" }); }
+    catch { return reply(503, { error: "rate_storage_unavailable" }); }
+    if (!req.complete || res.destroyed || currentAccount() !== account) return reply(503, { error: "not_ready" });
     const intent = Object.freeze({ account, jid: parsed.jid, text: parsed.text, approvalId });
     if (messagePolicy.consumeApproval(intent) !== true) return reply(403, { error: "approval_required" });
-    // Reserve before dispatch, including ambiguous failures. No await between
-    // checking and reserving the in-process rate limit.
-    limiter.record();
+    // The reservation is atomic and (in durable preview mode) persisted before
+    // dispatch, including ambiguous failures. Grants are never reused.
+    try { if (await rateLedger.reserve("send") !== true) return reply(429, { error: "rate_limited" }); }
+    catch { return reply(503, { error: "rate_storage_unavailable" }); }
+    if (!req.complete || res.destroyed || currentAccount() !== account) return reply(503, { error: "not_ready" });
+    // Storage I/O yields to other events: revalidate recipient after it.
+    if (!chatRows(await messagePolicy.getChats(account)).some(row => row.id === recipient)) return reply(403, { error: "recipient_not_allowed" });
+    if (!req.complete || res.destroyed || currentAccount() !== account) return reply(503, { error: "not_ready" });
     if (messagePolicy.audit({ event: "send_attempt", chars: parsed.text.length }) !== true) {
       return reply(503, { error: "audit_unavailable" });
     }
@@ -123,8 +131,9 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, 
           if (body.to === account || !rows.some(row => row.id === body.to)) return reply(403, { error: "recipient_not_allowed" });
           if (currentAccount() !== account) return reply(503, { error: "not_ready" });
           if (!req.complete || res.destroyed) return;
-          if (limiter.check() || promptLimiter.check()) return reply(429, { error: "rate_limited" });
-          promptLimiter.record();
+          try { if (await rateLedger.check("send") !== false || await rateLedger.reserve("prompt") !== true) return reply(429, { error: "rate_limited" }); }
+          catch { return reply(503, { error: "rate_storage_unavailable" }); }
+          if (!req.complete || res.destroyed || currentAccount() !== account) return reply(503, { error: "not_ready" });
           // Trusted runtime issues only after independent signed consent; the
           // JARVIS token and client arguments alone can never mint a grant.
           const approvalId = await jarvis.requestApproval({ to: body.to, content: parsed.text });

@@ -1,4 +1,5 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { openRateLedger } from "./rate-ledger.mjs";
 import { normalizeAccountId } from "./compat.mjs";
 import { createBridgeRuntime } from "./runtime.mjs";
 import { listenBridge } from "./http.mjs";
@@ -23,7 +24,7 @@ export function validatePreviewConfig(config) {
 // the dedicated volume's ownership/ACLs. No API key or session contents logged.
 async function startPreview(config, {
   verifyPrivateDirectory, sessionKey, logger, audit, confirmOwner = createTerminalOwnerConfirmation(),
-  createEngine = createBaileysEngine, listen = listenBridge, jarvisGatewayToken
+  createEngine = createBaileysEngine, listen = listenBridge, jarvisGatewayToken, rateLedger, ownRateLedger = false
 } = {}) {
   const safe = validatePreviewConfig(config);
   if (typeof verifyPrivateDirectory !== "function" || typeof audit !== "function" ||
@@ -39,12 +40,14 @@ async function startPreview(config, {
     runtime?.revokeAll();
     try { await engine?.stop(); }
     finally {
-      if (server?.listening) {
-        await new Promise((resolve, reject) => {
-          server.close(err => err ? reject(err) : resolve());
-          server.closeAllConnections();
-        });
-      }
+      try {
+        if (server?.listening) {
+          await new Promise((resolve, reject) => {
+            server.close(err => err ? reject(err) : resolve());
+            server.closeAllConnections();
+          });
+        }
+      } finally { if (ownRateLedger) await rateLedger.close(); }
     }
   })();
   try {
@@ -59,7 +62,7 @@ async function startPreview(config, {
       decryptSelfMedia(account, id) { return allowed() && account === safe.owner ? engine.decryptSelfMedia(account, id) : null; },
       sendText(intent) { if (!allowed() || intent.account !== safe.owner) throw new Error("Owner account unavailable"); return engine.sendText(intent); }
     };
-    runtime = createBridgeRuntime({ engine: guarded, apiKey: safe.apiKey, confirmOwner, audit, enableReadCompatibility: true, jarvisGatewayToken });
+    runtime = createBridgeRuntime({ engine: guarded, apiKey: safe.apiKey, confirmOwner, audit, enableReadCompatibility: true, jarvisGatewayToken, rateLedger });
     server = runtime.server;
     // Bind loopback before starting connection so port conflicts cannot start sessions.
     await listen(server, safe.port);
@@ -105,4 +108,32 @@ export function startJarvisSignedOwnerPreview(config, { jarvisGatewayToken, ...p
     throw new Error("Independent JARVIS gateway token required");
   }
   return signedPreview(config, { ...providers, jarvisGatewayToken });
+}
+
+function separateDirectories(a, b) {
+  const outside = (parent, child) => {
+    const rel = relative(resolve(parent), resolve(child));
+    return isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep);
+  };
+  return outside(a, b) && outside(b, a);
+}
+
+// Explicit durable mode. The rate snapshot must already be initialized by
+// trusted operator code; absence/corruption/clock rollback blocks startup.
+// No automatic deployment or session provisioning.
+export async function startDurableJarvisSignedOwnerPreview(config, { rateStorage, ...providers } = {}) {
+  const safe = validatePreviewConfig(config);
+  if (typeof rateStorage?.directory !== "string" || !isAbsolute(rateStorage.directory) ||
+      !separateDirectories(safe.sessionDir, rateStorage.directory) ||
+      !Buffer.isBuffer(rateStorage.key) || rateStorage.key.length !== 32 ||
+      !Buffer.isBuffer(providers.sessionKey) || providers.sessionKey.length !== 32 ||
+      rateStorage.key.equals(providers.sessionKey) || typeof providers.verifyPrivateDirectory !== "function" ||
+      await providers.verifyPrivateDirectory(rateStorage.directory) !== true) throw new Error("Independent private rate storage required");
+  const rateLedger = await openRateLedger({ directory: rateStorage.directory, owner: safe.owner, key: rateStorage.key });
+  try {
+    return await startJarvisSignedOwnerPreview(config, { ...providers, rateLedger, ownRateLedger: true });
+  } catch (error) {
+    await rateLedger.close().catch(() => {});
+    throw error;
+  }
 }

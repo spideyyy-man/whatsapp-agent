@@ -24,8 +24,9 @@ pairing, provisioning, paid resources, opening ports or sending messages.
   trusted channel. Keep the private key on the owner device. The external
   transport must authenticate both ends, protect challenge confidentiality and
   support cancellation. The JARVIS gateway token never authorizes a signature.
-- Production rate quotas must survive process restart. Current shared send and
-  prompt quotas are in-memory; do not treat them as durable limits.
+- Production rate quotas must survive process restart. Use the explicit durable JARVIS preview and independently encrypted quota
+  ledger; legacy preview compositions remain in-memory only. Verify that the
+  actual volume cannot silently restore stale or lost quota state.
 - Actual operator-authenticated enrollment and pairing remain manual,
   separately authorized operations. No production launcher/automatic QR
   scanning, automatic session import, automatic send retry or unapproved

@@ -91,6 +91,6 @@ jobs:
           node-version: '22.x'
       - name: Verify non-root filesystem test environment
         run: test "$(id -u)" -ne 0
-      - name: Test Linux temporary storage only (no sessions or sockets)
+      - name: Test Linux synthetic storage and loopback gateway (no real sessions or WhatsApp sockets)
         working-directory: agent-control-plane/baileys-bridge
-        run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs
+        run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs
