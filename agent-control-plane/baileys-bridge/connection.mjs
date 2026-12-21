@@ -6,21 +6,37 @@ import { MAX_TEXT, validateText } from "../whatsapp-gateway.mjs";
 export function createConnection({ connect, saveCredentials, isLoggedOut,
   onError = () => {}, schedule = setTimeout, cancel = clearTimeout, enableReadCompatibility = false, downloadMedia }) {
   let socket, timer, pending, generation = 0, attempts = 0;
-  let state = "close", stopped = true;
+  let state = "close", stopped = true, storageFailed = false;
   let writes = Promise.resolve();
   const readModel = enableReadCompatibility ? createReadModel() : null;
   const currentAccount = () => state === "open" ? normalizeAccountId(socket?.user?.id) : "";
   const report = () => { try { onError(new Error("Bridge operation failed")); } catch {} };
   function retry() {
-    if (stopped || timer != null) return;
+    if (stopped || storageFailed || timer != null) return;
     const delay = Math.min(60000, 1000 * 2 ** Math.min(attempts++, 6));
     timer = schedule(() => { timer = undefined; void open(); }, delay);
   }
   function dispose(s) {
     try { s?.end?.(undefined); } catch { report(); }
   }
+  // Credential persistence failure is terminal for this engine instance.
+  // Never reconnect or continue serving an account with uncertain key state.
+  function failStorage() {
+    if (storageFailed) return;
+    storageFailed = true;
+    stopped = true;
+    ++generation;
+    if (timer != null) cancel(timer);
+    timer = undefined;
+    const active = socket;
+    socket = undefined;
+    readModel?.reset();
+    state = "storage_error";
+    dispose(active);
+    report();
+  }
   async function open() {
-    if (stopped || pending || socket) return;
+    if (stopped || storageFailed || pending || socket) return;
     const token = ++generation;
     state = "connecting";
     pending = (async () => {
@@ -43,7 +59,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
         }
         s.ev.on("creds.update", () => {
           if (socket !== s || stopped) return;
-          writes = writes.then(() => saveCredentials()).catch(report);
+          writes = writes.then(() => storageFailed ? undefined : saveCredentials()).catch(failStorage);
         });
         s.ev.on("connection.update", update => {
           if (socket !== s || stopped) return;
@@ -63,6 +79,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
           }
         });
       } catch {
+        if (stopped || token !== generation || storageFailed) return;
         state = "close";
         report();
         retry();
@@ -72,6 +89,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
   }
   return {
     get state() { return state; },
+    failStorage,
     get user() { return state === "open" ? socket?.user : undefined; },
     getChats(account) {
       if (!readModel || account !== currentAccount()) throw new Error("Chat directory unavailable");
@@ -105,7 +123,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
       return result;
     },
     async start() {
-      if (!stopped) return;
+      if (!stopped || storageFailed) return;
       stopped = false;
       attempts = 0;
       await open();
@@ -118,7 +136,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
       const s = socket;
       socket = undefined;
       readModel?.reset();
-      state = "close";
+      state = storageFailed ? "storage_error" : "close";
       dispose(s);
       await pending;
       await writes;

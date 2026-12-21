@@ -48,3 +48,26 @@ test("logout does not schedule reconnect", async () => {
   assert.equal(f.engine.state, "logged_out");
   assert.equal(f.timers.size, 0);
 });
+
+test("credential save failure immediately disconnects and prevents retry or restart", async () => {
+  let connections = 0, disposed = 0, attempts = 0;
+  const ev = new EventEmitter();
+  const engine = createConnection({
+    connect: async () => { connections++; return { ev, user: { id: "000001@c.us" }, end() { disposed++; } }; },
+    saveCredentials: async () => { throw new Error("synthetic write failure"); },
+    schedule: () => { attempts++; },
+    isLoggedOut: () => false
+  });
+  await engine.start();
+  ev.emit("connection.update", { connection: "open" });
+  ev.emit("creds.update");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(engine.state, "storage_error");
+  assert.equal(engine.user, undefined);
+  assert.equal(disposed, 1);
+  await engine.start();
+  assert.equal(connections, 1);
+  assert.equal(attempts, 0);
+  await engine.stop();
+  assert.equal(engine.state, "storage_error");
+});

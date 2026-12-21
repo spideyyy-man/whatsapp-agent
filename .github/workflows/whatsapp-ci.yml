@@ -70,3 +70,8 @@ jobs:
         shell: pwsh
         working-directory: agent-control-plane/baileys-bridge
         run: npm run check:dependency
+
+      - name: Export reviewed public dependency lock for reproducibility
+        shell: pwsh
+        working-directory: agent-control-plane/baileys-bridge
+        run: node lock-review.mjs

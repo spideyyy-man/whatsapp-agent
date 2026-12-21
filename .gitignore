@@ -24,3 +24,8 @@ coverage/
 *.pt
 *.safetensors
 PROJECT_AUDIT.html
+
+# Baileys encrypted session snapshots and in-flight writes
+bridge-session.enc
+bridge-session.lock
+.bridge-session-*.tmp

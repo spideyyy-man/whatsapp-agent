@@ -12,6 +12,16 @@ with install scripts disabled and checks the imported API without creating
 a socket. A reproducible dependency lock and production-grade credential
 persistence still need review.
 
+The encrypted snapshot primitive provides owner-bound AES-256-GCM storage,
+a single-writer lease, bounded data, atomic file replacement and a fail-closed
+write queue. It is tested only with synthetic bytes and is not yet wired to
+Baileys auth state. The caller must verify directory ACLs and supply an external
+32-byte key; neither is provisioned here. Stale locks require operator review;
+no automatic lock deletion or migration of existing credentials. Filesystem
+power-loss behavior (especially Windows/network volumes) and backup/restore
+must be validated before production. Credential-save failures now stop the
+engine rather than reconnecting with uncertain state.
+
 The terminal confirmation callback uses the logged-in local OS user's
 interactive console, displays the exact account, recipient and escaped
 normalized text, and requires a fresh challenge. Non-interactive prompts
