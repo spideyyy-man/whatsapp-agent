@@ -18,7 +18,7 @@ write queue. It is wired into an encrypted Baileys auth adapter that restores
 only an existing, registered snapshot bound to the expected owner; no plaintext
 multi-file fallback or automatic pairing. CI tests only synthetic data. The caller
 must verify directory ACLs and supply an external 32-byte session key, distinct
-from the API key; neither session provisioning nor key management is provided here. Stale locks require operator review;
+from the API key; offline provisioning accepts only an explicitly supplied registered state object, and key management remains external. Stale locks require operator review;
 no automatic lock deletion or migration of existing credentials. Filesystem
 power-loss behavior (especially Windows/network volumes) and backup/restore
 must be validated before production. Credential-save failures now stop the
@@ -58,3 +58,22 @@ provided. Keep challenge contents confidential; do not log them. The bridge
 continues to bind to loopback, and the existing JARVIS UI is not wired here.
 A real operator-side signing application, transport/key enrollment and review
 are prerequisites to a cloud deployment.
+
+## Offline provisioning and volume preflight
+
+provisionBaileysAuthState is a separate, explicit operator-only function.
+It accepts an already registered owner-bound state object, validates the exact
+serialized snapshot using the same parser as recovery, and requires both a
+trusted private-directory verifier and an explicit affirmative operator
+authorization callback. It never obtains credentials, pairs a device, reads
+a source file, logs secrets, opens a socket or overwrites an existing snapshot.
+Failures must be reviewed instead of automatically retried. Do not invoke it
+from the HTTP bridge, and do not use real session state in CI.
+
+verifyLinuxPrivateDirectory checks a canonical non-root-owned 0700 directory,
+ancestor ownership and write permissions, and symlink rejection using Linux
+filesystem metadata. The actual service volume's persistence, ACL behavior,
+single-writer guarantee and backup/restore still require host verification.
+The branch's Linux CI checks only temporary synthetic fixtures; it does not
+certify any external hosting volume. Windows still requires an independent
+ACL verifier. Neither helper installs a launcher or provisions hosting.
