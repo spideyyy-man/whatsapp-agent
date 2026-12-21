@@ -1,0 +1,80 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { createTerminalOwnerConfirmation } from "./terminal-approval.mjs";
+import { validatePreviewConfig, startLocalPreview } from "./startup.mjs";
+import { verifyBaileysExports } from "./dependency.mjs";
+import { listenBridge } from "./http.mjs";
+
+const cfg = { mode: "local-preview", allowLive: true, owner: "000001@c.us", apiKey: "fixture-only-key-000000000000000000", sessionDir: path.resolve("synthetic-not-a-session") };
+const intent = { account: cfg.owner, jid: "000002@s.whatsapp.net", recipientName: "Fixture\u001b[2J", text: "Test\n\u202e" };
+
+test("dependency contract requires the pinned API shape without importing a live socket", () => {
+  const fixture = { default() {}, useMultiFileAuthState() {}, downloadMediaMessage() {}, DisconnectReason: { loggedOut: 401 } };
+  assert.doesNotThrow(() => verifyBaileysExports(fixture));
+  assert.throws(() => verifyBaileysExports({ ...fixture, downloadMediaMessage: undefined }), /API mismatch/);
+});
+
+test("owner confirmation denies noninteractive consoles, exact challenge only, escapes untrusted content", async () => {
+  let writes = "", closed = 0, answer = "APPROVE 1234abcd", opened = 0;
+  const output = { isTTY: true, write: s => { writes += s; } };
+  const openInterface = () => { opened++; return { question: async () => answer, close: () => { closed++; } }; };
+  const unavailable = createTerminalOwnerConfirmation({ input: { isTTY: false }, output, openInterface });
+  assert.equal(await unavailable(intent), false);
+  assert.equal(opened, 0);
+  const confirm = createTerminalOwnerConfirmation({ input: { isTTY: true }, output, openInterface, challenge: () => "1234abcd" });
+  assert.equal(await confirm(intent), true);
+  assert.ok(writes.includes("\\u001b"));
+  assert.ok(writes.includes("\\u202e"));
+  assert.ok(!writes.includes("\u001b"));
+  answer = "yes";
+  assert.equal(await confirm(intent), false);
+  assert.equal(closed, 2);
+});
+
+test("preview requires explicit opt-in, dedicated port, API key, and canonical owner", () => {
+  assert.equal(validatePreviewConfig(cfg).port, 8081);
+  for (const patch of [{ allowLive: false }, { mode: "production" }, { port: 8080 }, { owner: "unknown" }, { apiKey: "weak" }, { sessionDir: "relative" }]) {
+    assert.throws(() => validatePreviewConfig({ ...cfg, ...patch }));
+  }
+});
+
+function fakeEngine(account = cfg.owner) {
+  let state = "close", starts = 0, stops = 0;
+  return { get state() { return state; }, get user() { return { id: account }; }, get starts() { return starts; }, get stops() { return stops; },
+    async start() { starts++; state = "open"; }, async stop() { stops++; state = "close"; },
+    getChats: () => [{ id: "000002@c.us", name: "Fixture" }], sendText: async () => ({ key: { id: "test-message-id" } }),
+    subscribeSelfEvents: () => () => {}, decryptSelfMedia: async () => null };
+}
+const options = engine => ({ verifyPrivateDirectory: async () => true, logger: { child() {} }, audit: () => true, confirmOwner: () => true, createEngine: async () => engine, listen: server => listenBridge(server, 0) });
+
+test("startup validates storage and listener before fake connection opens", async () => {
+  const engine = fakeEngine();
+  await assert.rejects(startLocalPreview(cfg, { ...options(engine), verifyPrivateDirectory: async () => false }), /storage/);
+  assert.equal(engine.starts, 0);
+  await assert.rejects(startLocalPreview(cfg, { ...options(engine), listen: async () => { throw new Error("port conflict"); } }), /startup failed/);
+  assert.equal(engine.starts, 0);
+  assert.equal(engine.stops, 1);
+});
+
+test("preview runtime is loopback, approval-gated, owner-bound and shuts down idempotently", async t => {
+  const engine = fakeEngine();
+  const preview = await startLocalPreview(cfg, options(engine));
+  t.after(() => preview.stop());
+  const address = preview.server.address();
+  assert.equal(address.address, "127.0.0.1");
+  assert.equal(typeof await preview.requestApproval({ to: "000002@c.us", content: "fixture" }), "string");
+  await Promise.all([preview.stop(), preview.stop()]);
+  assert.equal(engine.stops, 1);
+  assert.equal(await preview.requestApproval({ to: "000002@c.us", content: "fixture" }), null);
+});
+
+test("wrong linked identity is never exposed and cannot receive owner approvals", async t => {
+  const engine = fakeEngine("000009@c.us");
+  const preview = await startLocalPreview(cfg, options(engine));
+  t.after(() => preview.stop());
+  const address = preview.server.address();
+  const res = await fetch("http://127.0.0.1:" + address.port + "/api/session/getMe", { headers: { "x-api-key": cfg.apiKey } });
+  assert.equal(res.status, 503);
+  assert.equal(await preview.requestApproval({ to: "000002@c.us", content: "fixture" }), null);
+});

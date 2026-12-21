@@ -60,3 +60,13 @@ jobs:
         working-directory: agent-control-plane
         shell: pwsh
         run: npm test
+
+      - name: Resolve pinned Baileys preview dependency without install scripts
+        shell: pwsh
+        working-directory: agent-control-plane/baileys-bridge
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Verify pinned Baileys import API (no sessions or sockets)
+        shell: pwsh
+        working-directory: agent-control-plane/baileys-bridge
+        run: npm run check:dependency

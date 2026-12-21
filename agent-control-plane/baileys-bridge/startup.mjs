@@ -1,0 +1,73 @@
+import { isAbsolute } from "node:path";
+import { normalizeAccountId } from "./compat.mjs";
+import { createBridgeRuntime } from "./runtime.mjs";
+import { listenBridge } from "./http.mjs";
+import { createBaileysEngine } from "./socket.mjs";
+import { createTerminalOwnerConfirmation } from "./terminal-approval.mjs";
+
+// Deliberately no automatic main entry point, pairing or environment lookup.
+// The local owner must provide these values and explicitly opt in to a preview.
+export function validatePreviewConfig(config) {
+  if (config?.mode !== "local-preview" || config?.allowLive !== true) throw new Error("Explicit preview authorization required");
+  const owner = normalizeAccountId(config.owner);
+  if (!/^\d{5,20}@(c\.us|lid)$/.test(owner) || owner !== config.owner) throw new Error("Exact owner account required");
+  if (typeof config.apiKey !== "string" || config.apiKey.length < 32) throw new Error("Strong independent API key required");
+  if (typeof config.sessionDir !== "string" || !isAbsolute(config.sessionDir)) throw new Error("Absolute dedicated session path required");
+  const port = config.port ?? 8081;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 8080) throw new Error("Dedicated preview port required");
+  return Object.freeze({ owner, apiKey: config.apiKey, sessionDir: config.sessionDir, port });
+}
+
+// verifyPrivateDirectory must be supplied by trusted local code and validate
+// the dedicated volume's ownership/ACLs. No API key or session contents logged.
+export async function startLocalPreview(config, {
+  verifyPrivateDirectory, logger, audit, confirmOwner = createTerminalOwnerConfirmation(),
+  createEngine = createBaileysEngine, listen = listenBridge
+} = {}) {
+  const safe = validatePreviewConfig(config);
+  if (typeof verifyPrivateDirectory !== "function" || typeof audit !== "function" ||
+      typeof confirmOwner !== "function" || !logger || typeof logger.child !== "function") throw new Error("Local safety providers required");
+  if (await verifyPrivateDirectory(safe.sessionDir) !== true) throw new Error("Private session storage unverified");
+  let engine, runtime, server;
+  let stopping = false;
+  // Never use a differently linked account or accept an unverified alias.
+  const allowed = () => !stopping && engine?.state === "open" && normalizeAccountId(engine.user?.id) === safe.owner;
+  let closePromise;
+  const stop = () => closePromise ??= (async () => {
+    stopping = true;
+    runtime?.revokeAll();
+    try { await engine?.stop(); }
+    finally {
+      if (server?.listening) {
+        await new Promise((resolve, reject) => {
+          server.close(err => err ? reject(err) : resolve());
+          server.closeAllConnections();
+        });
+      }
+    }
+  })();
+  try {
+    engine = await createEngine({ sessionDir: safe.sessionDir, logger, enableReadCompatibility: true,
+      // Pairing is intentionally not part of preview startup: no QR output.
+      onQr: () => { void stop().catch(() => {}); } });
+    const guarded = {
+      get state() { return allowed() ? "open" : "close"; },
+      get user() { return allowed() ? engine.user : undefined; },
+      getChats(account) { if (!allowed() || account !== safe.owner) throw new Error("Owner account unavailable"); return engine.getChats(account); },
+      subscribeSelfEvents(account, fn) { if (!allowed() || account !== safe.owner) throw new Error("Owner account unavailable"); return engine.subscribeSelfEvents(account, fn); },
+      decryptSelfMedia(account, id) { return allowed() && account === safe.owner ? engine.decryptSelfMedia(account, id) : null; },
+      sendText(intent) { if (!allowed() || intent.account !== safe.owner) throw new Error("Owner account unavailable"); return engine.sendText(intent); }
+    };
+    runtime = createBridgeRuntime({ engine: guarded, apiKey: safe.apiKey, confirmOwner, audit, enableReadCompatibility: true });
+    server = runtime.server;
+    // Bind loopback before starting connection so port conflicts cannot start sessions.
+    await listen(server, safe.port);
+    if (stopping) throw new Error("Preview stopped");
+    await engine.start();
+    if (stopping) throw new Error("Preview stopped");
+    return Object.freeze({ server, stop, requestApproval: body => allowed() ? runtime.requestApproval(body) : Promise.resolve(null) });
+  } catch {
+    await stop().catch(() => {});
+    throw new Error("Baileys preview startup failed");
+  }
+}
