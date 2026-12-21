@@ -100,6 +100,19 @@ The legacy response is only {ok:true,to:name}. There is no automatic retry.
 
 No JARVIS main-branch edits are needed to use its existing configurable
 gateway URL/token file later, but do not switch its configuration during CI.
-The current approval UI has not been upgraded to become the external signer;
+The current JARVIS approval UI has not been upgraded to become the external signer;
 the separate trusted proof provider and transport still require enrollment and
 operator review. Synthetic tests exercise the exact client's HTTP contract.
+
+## Separate owner-device signer (no network listener)
+
+createOwnerDeviceSigner is the counterpart to createSignedOwnerConfirmation.
+It requires a separately enrolled private Ed25519 KeyObject and pins the owner
+and deployment audience. It validates each challenge, copies the exact intent
+before displaying it, refuses expired/foreign/replayed challenges, signs only
+after explicit affirmative owner confirmation, and refuses late/cancelled or
+concurrent requests. The default uses the existing trusted local terminal UI.
+Do not install the private key on the bridge or expose this callback as a model
+tool or unauthenticated endpoint. Neither key enrollment, authenticating a
+remote operator device nor the private transport is implemented in this module.
+CI uses generated disposable fixture key pairs and never stores real keys.
