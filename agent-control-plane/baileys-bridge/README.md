@@ -38,3 +38,23 @@ approval UI remains external. Read compatibility remains owner self-chat
 only, with bounded Ogg audio. A deployment requires a separate go/no-go review
 of the actual session store, dependency lock, account identity and operator
 approval path; do not deploy or pair using this branch during CI.
+
+## Headless approval boundary (experimental)
+
+A trusted host can explicitly compose startSignedOwnerPreview with a pinned
+Ed25519 owner public key, unique deployment audience and a requestProof callback.
+The verifier sends a fresh, expiring challenge bound to the exact account,
+recipient JID, displayed name and normalized text. The external owner device
+must authenticate the owner, safely display all fields and explicitly approve
+before signing ownerApprovalBytes(challenge). It must return only the decision
+and canonical base64url signature. A denial, missing/incorrect key, modified
+intent, replay, timeout or broker failure denies approval. No terminal or
+boolean fallback is used by this composition. Existing single-use grants,
+recipient restrictions and send quotas remain in place.
+
+This is only an integration contract and verifier: no remote signer, owner UI,
+private signing key, authenticated transport or approval HTTP endpoint is
+provided. Keep challenge contents confidential; do not log them. The bridge
+continues to bind to loopback, and the existing JARVIS UI is not wired here.
+A real operator-side signing application, transport/key enrollment and review
+are prerequisites to a cloud deployment.

@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { createTerminalOwnerConfirmation } from "./terminal-approval.mjs";
-import { validatePreviewConfig, startLocalPreview } from "./startup.mjs";
+import { validatePreviewConfig, startLocalPreview, startSignedOwnerPreview } from "./startup.mjs";
 import { verifyBaileysExports } from "./dependency.mjs";
 import { listenBridge } from "./http.mjs";
+import { ownerApprovalBytes } from "./signed-owner-approval.mjs";
 
 const cfg = { mode: "local-preview", allowLive: true, owner: "000001@c.us", apiKey: "fixture-only-key-000000000000000000", sessionDir: path.resolve("synthetic-not-a-session") };
 const intent = { account: cfg.owner, jid: "000002@s.whatsapp.net", recipientName: "Fixture\u001b[2J", text: "Test\n\u202e" };
@@ -78,4 +80,34 @@ test("wrong linked identity is never exposed and cannot receive owner approvals"
   const res = await fetch("http://127.0.0.1:" + address.port + "/api/session/getMe", { headers: { "x-api-key": cfg.apiKey } });
   assert.equal(res.status, 503);
   assert.equal(await preview.requestApproval({ to: "000002@c.us", content: "fixture" }), null);
+});
+
+test("signed preview refuses fallback and keeps the HTTP endpoint approval-gated", async t => {
+  const engine = fakeEngine();
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const body = { to: "000002@c.us", content: "Fixture exact message" };
+  assert.throws(() => startSignedOwnerPreview(cfg, options(engine)), /configuration/);
+  assert.equal(engine.starts, 0);
+  let allow = false, attempts = 0;
+  const preview = await startSignedOwnerPreview(cfg, { ...options(engine), confirmOwner: () => true,
+    signedOwner: { audience: "synthetic-install-001", publicKey,
+      requestProof: challenge => allow ? { decision: "approve",
+        signature: sign(null, ownerApprovalBytes(challenge), privateKey).toString("base64url") } : null },
+    audit: () => { attempts++; return true; }
+  });
+  t.after(() => preview.stop());
+  const url = "http://127.0.0.1:" + preview.server.address().port;
+  const send = data => fetch(url + "/api/messages/sendText", { method: "POST",
+    headers: { "x-api-key": cfg.apiKey, "content-type": "application/json" }, body: JSON.stringify(data) });
+  assert.equal(await preview.requestApproval(body), null);
+  assert.equal((await send({ ...body, approvalId: "f".repeat(48) })).status, 403);
+  assert.equal(attempts, 0);
+  allow = true;
+  const approvalId = await preview.requestApproval(body);
+  assert.equal(typeof approvalId, "string");
+  assert.equal((await send({ ...body, content: "Changed", approvalId })).status, 403);
+  assert.equal((await send({ ...body, approvalId })).status, 200);
+  assert.equal((await send({ ...body, approvalId })).status, 403);
+  assert.equal(attempts, 1);
+  assert.equal(await preview.requestApproval({ to: "000009@c.us", content: body.content }), null);
 });

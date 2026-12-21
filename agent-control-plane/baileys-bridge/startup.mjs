@@ -4,6 +4,7 @@ import { createBridgeRuntime } from "./runtime.mjs";
 import { listenBridge } from "./http.mjs";
 import { createBaileysEngine } from "./socket.mjs";
 import { createTerminalOwnerConfirmation } from "./terminal-approval.mjs";
+import { createSignedOwnerConfirmation } from "./signed-owner-approval.mjs";
 
 // Deliberately no automatic main entry point, pairing or environment lookup.
 // The local owner must provide these values and explicitly opt in to a preview.
@@ -70,4 +71,19 @@ export async function startLocalPreview(config, {
     await stop().catch(() => {});
     throw new Error("Baileys preview startup failed");
   }
+}
+
+// Explicit headless-compatible composition. The owner device's proof callback
+// must be wired by trusted host code; the bridge still binds to loopback.
+// Never downgrade to terminal approval or a supplied boolean callback here.
+export function startSignedOwnerPreview(config, { signedOwner, ...providers } = {}) {
+  const safe = validatePreviewConfig(config);
+  const confirmOwner = createSignedOwnerConfirmation({
+    owner: safe.owner,
+    audience: signedOwner?.audience,
+    publicKey: signedOwner?.publicKey,
+    requestProof: signedOwner?.requestProof,
+    timeoutMs: signedOwner?.timeoutMs
+  });
+  return startLocalPreview(config, { ...providers, confirmOwner });
 }
