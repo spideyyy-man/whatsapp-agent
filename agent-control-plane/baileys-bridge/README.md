@@ -131,3 +131,19 @@ when delivery is ambiguous. No message text, recipient or approval ID is stored.
 The old local-preview compositions remain in-memory synthetic/local previews
 only. The durable variant is not production authorization: the real volume
 must prevent rollback or loss of quota records and be separately reviewed.
+
+## Authenticated private owner-proof transport
+
+createOwnerProofServer explicitly binds the owner-device signer to loopback
+only when listenOwnerProofServer is called. createOwnerProofClient accepts a
+fixed loopback HTTPS endpoint; both TLS peers require enrolled certificates,
+trusted CA validation and exact leaf certificate pins. The client also keeps
+normal TLS hostname verification, disallows redirects, limits response size
+and observes challenge cancellation. The owner service rejects unauthorized
+peers before displaying prompts, bounds input size and concurrent work, and
+never sends its private signing key. Use startPrivateTransportDurableJarvisPreview
+to combine this transport with durable quotas and the signed per-message gate.
+No automatic tunnel, certificate enrollment, key loading, service installer,
+public bind, pairing or real connection is included. Linux CI generates
+disposable certificates in a temporary directory and tests loopback mutual
+TLS—these are not enrolled credentials or an external hosting test.

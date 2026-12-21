@@ -21,9 +21,10 @@ pairing, provisioning, paid resources, opening ports or sending messages.
   Any private authenticated proxy/tunnel must be separately reviewed; do not
   simply expose the loopback port to the Internet.
 - Enroll the owner-device public signing key and unique audience through a
-  trusted channel. Keep the private key on the owner device. The external
-  transport must authenticate both ends, protect challenge confidentiality and
-  support cancellation. The JARVIS gateway token never authorizes a signature.
+  trusted channel. Keep the private key on the owner device. The private transport implementation uses TLS 1.3, mutual certificate
+  validation, exact enrolled certificate pins, and cancellation; the actual
+  certificates, private end-to-end tunnel and device enrollment must still be
+  authorized and verified. The JARVIS gateway token never authorizes a signature.
 - Production rate quotas must survive process restart. Use the explicit durable JARVIS preview and independently encrypted quota
   ledger; legacy preview compositions remain in-memory only. Verify that the
   actual volume cannot silently restore stale or lost quota state.

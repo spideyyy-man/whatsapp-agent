@@ -72,7 +72,7 @@ jobs:
         run: npm run check:dependency
 
   bridge-linux-storage:
-    name: Linux synthetic bridge storage and provisioning
+    name: Linux synthetic storage, quotas and private approval transport
     if: github.ref == 'refs/heads/ci/baileys-bridge'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -91,6 +91,6 @@ jobs:
           node-version: '22.x'
       - name: Verify non-root filesystem test environment
         run: test "$(id -u)" -ne 0
-      - name: Test Linux synthetic storage and loopback gateway (no real sessions or WhatsApp sockets)
+      - name: Test Linux synthetic storage and loopback TLS (no real credentials or WhatsApp sockets)
         working-directory: agent-control-plane/baileys-bridge
-        run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs
+        run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs owner-proof-transport.test.mjs

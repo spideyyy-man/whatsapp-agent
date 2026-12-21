@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { openRateLedger } from "./rate-ledger.mjs";
+import { createOwnerProofClient } from "./owner-proof-transport.mjs";
 import { normalizeAccountId } from "./compat.mjs";
 import { createBridgeRuntime } from "./runtime.mjs";
 import { listenBridge } from "./http.mjs";
@@ -136,4 +137,12 @@ export async function startDurableJarvisSignedOwnerPreview(config, { rateStorage
     await rateLedger.close().catch(() => {});
     throw error;
   }
+}
+
+// The most restrictive preview composition: durable quotas plus fixed private
+// mutual TLS proof transport. Never accept a caller's alternate proof callback.
+export function startPrivateTransportDurableJarvisPreview(config, { ownerProofTransport, signedOwner, ...providers } = {}) {
+  const requestProof = createOwnerProofClient(ownerProofTransport);
+  return startDurableJarvisSignedOwnerPreview(config, { ...providers,
+    signedOwner: { audience: signedOwner?.audience, publicKey: signedOwner?.publicKey, timeoutMs: signedOwner?.timeoutMs, requestProof } });
 }
