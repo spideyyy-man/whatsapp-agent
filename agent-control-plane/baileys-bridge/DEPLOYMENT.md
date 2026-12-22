@@ -39,3 +39,31 @@ Record the reviewed branch SHA, successful CI results, chosen host plan and
 volume evidence, protected ingress and signer enrollment review, backup/restore
 procedure and explicit owner authorization for the specific live test. Until
 then, use synthetic tests only and leave OpenWA and main unchanged.
+
+## Synthetic host-volume acceptance probe
+
+Use the reviewed branch on a specifically authorized non-root Linux host.
+Choose an existing dedicated mode-0700 scratch parent on the intended volume,
+not a real session or quota directory. From the bridge source directory run:
+
+```
+node volume-probe.mjs begin /absolute/private/synthetic-scratch
+```
+
+Retain the returned receipt independently of the tested volume. The probe
+creates a fresh random fixture directory and writes a quota snapshot with a
+publicly derived fixture-only key; there are no real credentials, messages or
+network connections. After an independently authorized normal host restart
+or volume reattachment, run in a fresh process:
+
+```
+node volume-probe.mjs verify /absolute/private/synthetic-scratch RECEIPT
+```
+
+Success verifies the saved ciphertext digest, both exhausted quotas, and
+exclusive writer lock. Failure does not reset or overwrite state. Preserve
+failed fixtures for review; clean up only the specific verified synthetic
+directory after inspection. CI exercises separate processes, not a host reboot
+or storage-provider failure. This probe cannot prove backup/restore rollback
+resistance, power-loss guarantees, ACL behavior beyond the Linux checks, or
+plan eligibility. Record actual host evidence before enabling a real session.
