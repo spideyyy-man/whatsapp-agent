@@ -94,3 +94,58 @@ jobs:
       - name: Test Linux synthetic storage and loopback TLS (no real credentials or WhatsApp sockets)
         working-directory: agent-control-plane/baileys-bridge
         run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs owner-proof-transport.test.mjs volume-probe.test.mjs startup.test.mjs local-message-policy.test.mjs signed-owner-approval.test.mjs owner-device-signer.test.mjs
+
+  preview-package:
+    name: Small-container synthetic package and resource check
+    if: github.ref == 'refs/heads/ci/baileys-bridge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [regression, bridge-linux-storage]
+    steps:
+      - name: Check out public reviewed source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test deterministic source-only archive builder
+        run: python3 -B agent-control-plane/baileys-bridge/package-preview.test.py
+      - name: Build and verify source-only preview archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/whatsapp-agent-synthetic-preview.zip"
+          mkdir "$RUNNER_TEMP/wa-preview-stage" "$RUNNER_TEMP/wa-preview-npm-cache"
+          python3 -B agent-control-plane/baileys-bridge/package-preview.py --output "$archive" --revision "$GITHUB_SHA"
+          unzip -q "$archive" -d "$RUNNER_TEMP/wa-preview-stage"
+          sha256sum "$archive"
+      - name: Install locked dependencies within the reference free-tier limits
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull node:24-bookworm-slim
+          docker run --rm --memory=256000000 --memory-swap=256000000 --cpus=0.25 \
+            --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
+            --mount "type=bind,source=$RUNNER_TEMP/wa-preview-stage,target=/app" \
+            --mount "type=bind,source=$RUNNER_TEMP/wa-preview-npm-cache,target=/cache" \
+            --workdir /app -e HOME=/cache -e npm_config_cache=/cache \
+            node:24-bookworm-slim npm ci --ignore-scripts --no-audit --no-fund --omit=dev
+          used=$(du -sb "$RUNNER_TEMP/wa-preview-stage" "$RUNNER_TEMP/wa-preview-npm-cache" | awk '{ total += $1 } END { print total }')
+          archive=$(stat -c %s "$RUNNER_TEMP/whatsapp-agent-synthetic-preview.zip")
+          total=$((used + archive))
+          echo "PACKAGE_INSTALL_AND_CACHE_BYTES=$total"
+          test "$total" -le 400000000
+      - name: Run synthetic preflight with no external network or writable package
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --memory=256000000 --memory-swap=256000000 --cpus=0.25 \
+            --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=32m,mode=1777 \
+            --mount "type=bind,source=$RUNNER_TEMP/wa-preview-stage,target=/app,readonly" \
+            --workdir /app node:24-bookworm-slim node --max-old-space-size=128 synthetic-preflight.mjs
+      - name: Upload reviewed public-source synthetic-only ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: whatsapp-agent-synthetic-preview
+          path: ${{ runner.temp }}/whatsapp-agent-synthetic-preview.zip
+          if-no-files-found: error
+          retention-days: 7

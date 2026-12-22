@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "mode": "synthetic-preflight",
+  "target": "small-node-container",
+  "referencePlan": "Bot-Hosting.net free tier (public resource specification; no account or deployment)",
+  "runtime": "Node.js 24",
+  "memoryBytes": 256000000,
+  "cpuCores": 0.25,
+  "storageBytes": 512000000,
+  "installedPackageBudgetBytes": 400000000,
+  "heapLimitMiB": 128,
+  "allowLive": false,
+  "allowPairing": false,
+  "allowPublicIngress": false,
+  "autoStart": false,
+  "autoRestart": false,
+  "ownerDeviceKeysOnHost": false,
+  "realCredentials": false,
+  "preflightOnly": true
+}

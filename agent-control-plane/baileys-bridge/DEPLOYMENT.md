@@ -81,3 +81,19 @@ validates those materials but is not itself an identity enrollment or proof
 of the human's identity. Use a trusted local console or reviewed local UI;
 no remote console approval, automatic certificate issuance or renewal is
 installed. Actual enrollment and the private tunnel remain separate steps.
+
+## Small-container deployment package (offline readiness only)
+
+The `package-preview.py` builder creates a deterministic source-only ZIP from
+an explicit allowlist, with source SHA-256 manifest, locked Baileys dependency,
+synthetic profile and no live startup command. CI verifies the exact archive
+contents and installs dependencies and cache inside the published reference
+256 MB RAM / quarter-CPU constraints, checking the 400 MB conservative storage
+budget. The archive's preflight runs in a read-only, network-disabled container.
+The GitHub repository is public; the artifact must contain only reviewed public
+source and synthetic values. Never publish real sessions/keys or owner-device
+signing material in artifacts. No provider-specific account or deployment
+configuration is activated, and the public port must remain unused. Actual
+provider account eligibility, terms, cost, private ingress/egress, volume and
+resource evidence remain separate prerequisites. No live session launcher,
+public domain, tunnel or automatic renewal is authorized by this package.
