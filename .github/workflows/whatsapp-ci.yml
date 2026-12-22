@@ -93,7 +93,7 @@ jobs:
         run: test "$(id -u)" -ne 0
       - name: Test Linux synthetic storage and loopback TLS (no real credentials or WhatsApp sockets)
         working-directory: agent-control-plane/baileys-bridge
-        run: node --test encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs owner-proof-transport.test.mjs volume-probe.test.mjs startup.test.mjs local-message-policy.test.mjs signed-owner-approval.test.mjs owner-device-signer.test.mjs
+        run: node --test connection.test.mjs http.test.mjs runtime.test.mjs encrypted-session.test.mjs encrypted-auth.test.mjs provisioning.test.mjs private-volume.test.mjs rate-ledger.test.mjs owner-proof-transport.test.mjs volume-probe.test.mjs startup.test.mjs local-message-policy.test.mjs signed-owner-approval.test.mjs owner-device-signer.test.mjs
 
   preview-package:
     name: Small-container synthetic package and resource check

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { Readable } from "node:stream";
+import { Readable, PassThrough } from "node:stream";
+import { createReadModel } from "./read-model.mjs";
 import { createConnection } from "./connection.mjs";
 import { createBridgeRuntime } from "./runtime.mjs";
 import { listenBridge } from "./http.mjs";
@@ -96,4 +97,43 @@ test("composed runtime routes owner-approved text through fake socket only once"
   assert.equal((await f.post("/api/messages/sendText", { ...body, approvalId })).status, 200);
   assert.equal((await f.post("/api/messages/sendText", { ...body, approvalId })).status, 403);
   assert.deepEqual(f.sends, [{ jid: "000002@s.whatsapp.net", body: { text: "fixture" } }]);
+});
+
+test("media setup deadline returns promptly and rejects overlap until the late provider settles", async () => {
+  const model = createReadModel({ mediaDeadlineMs: 25 });
+  model.reset(account);
+  model.ingest(account, { type: "notify", messages: [event("pending", self, audio), event("next", self, audio)] });
+  let release, invoked = 0;
+  const waiting = model.decrypt(account, "pending", () => new Promise(resolve => { release = resolve; }));
+  assert.equal(await waiting, null);
+  const fresh = () => { invoked++; return Readable.from([Buffer.from("audio")]); };
+  assert.equal(await model.decrypt(account, "next", fresh), null);
+  assert.equal(invoked, 0);
+  const late = new PassThrough();
+  release(late);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(late.destroyed, true);
+  assert.equal(await model.decrypt(account, "pending", fresh), null);
+  assert.equal(await model.decrypt(account, "next", fresh), "data:audio/ogg;base64,YXVkaW8=");
+  assert.equal(invoked, 1);
+});
+
+test("media stream deadline and session reset cancel active reads without leaking late content", async () => {
+  const model = createReadModel({ mediaDeadlineMs: 50 });
+  model.reset(account);
+  model.ingest(account, { type: "notify", messages: [event("stall-stream", self, audio)] });
+  const stalled = new PassThrough();
+  assert.equal(await model.decrypt(account, "stall-stream", () => stalled), null);
+  assert.equal(stalled.destroyed, true);
+  await new Promise(resolve => setImmediate(resolve));
+  model.ingest(account, { type: "notify", messages: [event("reset-stream", self, audio)] });
+  const stream = new PassThrough();
+  const active = model.decrypt(account, "reset-stream", () => stream);
+  await new Promise(resolve => setImmediate(resolve));
+  model.reset(account);
+  assert.equal(await active, null);
+  assert.equal(stream.destroyed, true);
+  await new Promise(resolve => setImmediate(resolve));
+  model.ingest(account, { type: "notify", messages: [event("after-reset", self, audio)] });
+  assert.equal(await model.decrypt(account, "after-reset", () => Readable.from([Buffer.from("audio")])), "data:audio/ogg;base64,YXVkaW8=");
 });

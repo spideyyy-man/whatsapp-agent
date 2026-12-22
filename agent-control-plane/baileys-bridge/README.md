@@ -52,10 +52,10 @@ intent, replay, timeout or broker failure denies approval. No terminal or
 boolean fallback is used by this composition. Existing single-use grants,
 recipient restrictions and send quotas remain in place.
 
-This is only an integration contract and verifier: no remote signer, owner UI,
-private signing key, authenticated transport or approval HTTP endpoint is
-provided. Keep challenge contents confidential; do not log them. The bridge
-continues to bind to loopback, and the existing JARVIS UI is not wired here.
+This verifier does not itself enroll an owner or provide a public approval HTTP
+endpoint. A separate owner-device signer and loopback mutual-TLS proof transport
+are described below. Keep challenge contents confidential; do not log them.
+The bridge continues to bind to loopback, and the existing JARVIS UI is not wired here.
 A real operator-side signing application, transport/key enrollment and review
 are prerequisites to a cloud deployment.
 
@@ -171,3 +171,14 @@ be authenticated independently, not simply accepted from a peer. The current
 preview supports one self-signed private CA and directly issued distinct leaf
 certificates; certificate renewal and the real owner-device secret store and
 local human authentication still need operator review.
+
+## Connection and media cancellation
+
+Connection invalidation (transient disconnect, logout, storage failure or stop)
+revokes outstanding and reserved grants and aborts in-flight approval prompts.
+A return to the same account requires new owner consent. Media has a single
+deadline covering both download setup and stream consumption. A reset cancels
+the response and destroys any available stream; an uncooperative provider
+retains the single-flight slot until it settles rather than accumulating work.
+The synthetic tests use only fake sockets and in-memory streams. These checks
+do not establish real network responsiveness or live service readiness.

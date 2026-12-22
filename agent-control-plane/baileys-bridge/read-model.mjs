@@ -6,11 +6,13 @@ const validId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id
 const individual = id => /^\d{5,20}@(c\.us|lid)$/.test(id);
 const audioType = type => typeof type === "string" && /^audio\/ogg(?:;\s*codecs=opus)?$/i.test(type);
 
-export function createReadModel({ now = Date.now } = {}) {
-  let account = "", generation = 0, busy = false;
+export function createReadModel({ now = Date.now, mediaDeadlineMs = 15_000 } = {}) {
+  if (!Number.isInteger(mediaDeadlineMs) || mediaDeadlineMs < 1 || mediaDeadlineMs > 15_000) throw new Error("Invalid media deadline");
+  let account = "", generation = 0, busy = false, cancelMedia;
   const chats = new Map(), media = new Map(), seen = new Set(), listeners = new Set();
   function reset(next = "") {
     account = next; generation++;
+    cancelMedia?.();
     chats.clear(); media.clear(); seen.clear();
     for (const listener of listeners) { try { listener(null); } catch {} }
     listeners.clear();
@@ -82,24 +84,40 @@ export function createReadModel({ now = Date.now } = {}) {
       media.delete(id); // one use, never accepts client-supplied URLs/keys
       const token = generation;
       busy = true;
-      let stream, timer;
-      try {
-        stream = await download(entry.raw);
-        if (!stream || typeof stream.destroy !== "function" || typeof stream[Symbol.asyncIterator] !== "function") return null;
-        timer = setTimeout(() => stream.destroy(new Error("Media deadline exceeded")), 15_000);
-        timer.unref?.();
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of stream) {
-          if (!Buffer.isBuffer(chunk) && !(chunk instanceof Uint8Array)) return null;
-          size += chunk.byteLength;
-          if (size > MAX_BYTES || generation !== token || account !== owner) return null;
-          chunks.push(Buffer.from(chunk));
-        }
-        if (!size || token !== generation || account !== owner) return null;
-        return "data:audio/ogg;base64," + Buffer.concat(chunks).toString("base64");
-      } catch { return null; }
-      finally { clearTimeout(timer); stream?.destroy?.(); busy = false; }
+      let stream, cancelled = false, resolveCancellation;
+      const cancellation = new Promise(resolve => { resolveCancellation = resolve; });
+      const destroy = () => { try { stream?.destroy?.(); } catch {} };
+      const cancel = () => {
+        cancelled = true;
+        resolveCancellation(null);
+        destroy();
+      };
+      cancelMedia = cancel;
+      // Cover provider setup as well as streaming. If the provider ignores
+      // cancellation, return promptly but retain the single-flight slot until
+      // it settles; a late stream is discarded and no new work accumulates.
+      const timer = setTimeout(cancel, mediaDeadlineMs);
+      const pending = (async () => {
+        try {
+          stream = await download(entry.raw);
+          if (cancelled || generation !== token || account !== owner ||
+              !stream || typeof stream.destroy !== "function" || typeof stream[Symbol.asyncIterator] !== "function") return null;
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of stream) {
+            if (cancelled || generation !== token || account !== owner ||
+                (!Buffer.isBuffer(chunk) && !(chunk instanceof Uint8Array))) return null;
+            size += chunk.byteLength;
+            if (size > MAX_BYTES) return null;
+            chunks.push(Buffer.from(chunk));
+          }
+          if (!size || cancelled || token !== generation || account !== owner) return null;
+          return "data:audio/ogg;base64," + Buffer.concat(chunks).toString("base64");
+        } catch { return null; }
+        finally { destroy(); busy = false; cancelMedia = undefined; }
+      })();
+      try { return await Promise.race([pending, cancellation]); }
+      finally { clearTimeout(timer); }
     }
   };
 }
