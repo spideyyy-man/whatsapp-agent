@@ -72,3 +72,12 @@ The cancellation and signed-consent path is regression-tested through real
 loopback mutual TLS and an injected synthetic engine, including disconnected
 HTTP callers and preview shutdown. This does not enroll an actual owner
 or authorize pairing, and the private cross-device path remains unverified.
+
+Before opening the owner-device listener, use the explicit owner-device
+preview composition and independently authenticated CA, owner TLS leaf,
+bridge TLS leaf and owner signing SPKI SHA-256 pins. Only the owner device
+receives the owner TLS and signing private keys. The offline enrollment check
+validates those materials but is not itself an identity enrollment or proof
+of the human's identity. Use a trusted local console or reviewed local UI;
+no remote console approval, automatic certificate issuance or renewal is
+installed. Actual enrollment and the private tunnel remain separate steps.

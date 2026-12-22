@@ -155,3 +155,19 @@ mint a grant; a provider that ignores cancellation cannot accumulate new
 prompts. The Linux CI suite exercises this chain with a disposable local CA,
 a fake engine, independent synthetic quotas and the real loopback HTTPS
 transport. No actual WhatsApp connection or device enrollment is needed.
+
+## Explicit owner-device preview composition
+
+`verifyOwnerDeviceEnrollment` performs an offline check of public pins, the
+private CA, distinct server/client certificates, certificate validity and
+roles, loopback SAN, TLS key match and the independent Ed25519 signing key.
+It returns only public digests. `startOwnerDeviceApprovalPreview` requires
+explicit preview authorization and a dedicated loopback port (0 requests an
+OS-selected test port). It composes the existing signer and proof server,
+propagates stop to any in-flight prompt and closes its own sockets. It does
+not generate or enroll credentials, read secret files, discover devices,
+provision tunnels or start a WhatsApp session. Enrollment fingerprints must
+be authenticated independently, not simply accepted from a peer. The current
+preview supports one self-signed private CA and directly issued distinct leaf
+certificates; certificate renewal and the real owner-device secret store and
+local human authentication still need operator review.

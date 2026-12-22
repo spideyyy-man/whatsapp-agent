@@ -11,6 +11,7 @@ import { createOwnerDeviceSigner } from "./owner-device-signer.mjs";
 import { startPrivateTransportDurableJarvisPreview } from "./startup.mjs";
 import { provisionRateLedger } from "./rate-ledger.mjs";
 import { listenBridge } from "./http.mjs";
+import { verifyOwnerDeviceEnrollment, startOwnerDeviceApprovalPreview } from "./owner-device-service.mjs";
 
 const owner = "000001@c.us", audience = "synthetic-mtls-install";
 const intent = { account: owner, jid: "000002@s.whatsapp.net", recipientName: "Fixture", text: "Synthetic message" };
@@ -27,6 +28,14 @@ test("transport configuration denies remote/public endpoints, plaintext, missing
   }
   assert.throws(() => createOwnerProofClient({ ...cfg, ownerFingerprint: "bad", endpoint: "https://127.0.0.1:1234/v1/owner-proof" }), /Pinned/);
   assert.throws(() => createOwnerProofClient({ ...cfg, tls: {}, endpoint: "https://127.0.0.1:1234/v1/owner-proof" }), /Mutual TLS/);
+});
+
+test("owner-device service requires explicit authorization before validating or listening", async () => {
+  for (const config of [{}, { mode: "owner-device-preview", port: 0 },
+    { mode: "owner-device-preview", allowListen: true, port: 80 }]) {
+    await assert.rejects(startOwnerDeviceApprovalPreview(config), /authorization/);
+  }
+  assert.throws(() => verifyOwnerDeviceEnrollment({}), /validation failed/);
 });
 
 test("Linux real mutual TLS handshake with disposable synthetic certificates and signed owner approval", {
@@ -110,8 +119,7 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
     // actual engine constructor and transport are never called.
     let state = "close", sends = 0, prompts = 0, allow = false, promptStarted, promptAborted, signalSeen;
     let block = false;
-    const localSigner = createOwnerDeviceSigner({ owner, audience, privateKey: keys.privateKey,
-      confirmOwner: (actual, { signal }) => {
+    const confirmOwner = (actual, { signal }) => {
         prompts++;
         assert.deepEqual(actual, intent);
         if (!block) return allow;
@@ -120,13 +128,33 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
           signal.addEventListener("abort", () => { promptAborted(); resolve(false); }, { once: true });
           promptStarted();
         });
-      } });
-    const proofServer = createOwnerProofServer({ tls: ownerTls, bridgeFingerprint: fingerprint(bridgeTls.cert), signer: localSigner });
-    await listenOwnerProofServer(proofServer, 0);
-    sub.after(async () => {
-      proofServer.closeAllConnections();
-      await new Promise(resolve => proofServer.close(resolve));
-    });
+      };
+    const enrollment = { tls: ownerTls, bridgeCertificate: bridgeTls.cert, privateKey: keys.privateKey, confirmOwner,
+      fingerprints: { ca: fingerprint(ca), ownerTls: fingerprint(ownerTls.cert), bridgeTls: fingerprint(bridgeTls.cert),
+        ownerSigning: createHash("sha256").update(keys.publicKey.export({ format: "der", type: "spki" })).digest("hex") } };
+    const verified = verifyOwnerDeviceEnrollment(enrollment);
+    assert.deepEqual(verified, { caFingerprint: enrollment.fingerprints.ca,
+      ownerTlsFingerprint: enrollment.fingerprints.ownerTls, bridgeTlsFingerprint: enrollment.fingerprints.bridgeTls,
+      ownerSigningFingerprint: enrollment.fingerprints.ownerSigning });
+    const deviceConfig = { mode: "owner-device-preview", allowListen: true, port: 0, owner, audience };
+    openssl("x509", "-req", "-in", "bridge.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+      "-set_serial", "45", "-out", "expired.pem", "-days", "0", "-sha256", "-extfile", "bridge.ext");
+    const expired = await fs.readFile(path.join(dir, "expired.pem"));
+    for (const patch of [
+      { fingerprints: { ...enrollment.fingerprints, ca: "a".repeat(64) } },
+      { fingerprints: { ...enrollment.fingerprints, ownerSigning: "a".repeat(64) } },
+      { tls: { ...ownerTls, key: bridgeTls.key } },
+      { bridgeCertificate: otherTls.cert },
+      { bridgeCertificate: expired, fingerprints: { ...enrollment.fingerprints, bridgeTls: fingerprint(expired) } },
+      { tls: { ...ownerTls, ca: otherTls.cert }, fingerprints: { ...enrollment.fingerprints, ca: fingerprint(otherTls.cert) } },
+      { bridgeCertificate: ownerTls.cert, fingerprints: { ...enrollment.fingerprints, bridgeTls: fingerprint(ownerTls.cert) } },
+      { tls: { ...bridgeTls }, bridgeCertificate: ownerTls.cert, fingerprints: { ...enrollment.fingerprints, ownerTls: fingerprint(bridgeTls.cert), bridgeTls: fingerprint(ownerTls.cert) } },
+      { privateKey: generateKeyPairSync("ed25519").privateKey }
+    ]) await assert.rejects(startOwnerDeviceApprovalPreview(deviceConfig, { ...enrollment, ...patch }), /enrollment validation failed/);
+    const proofService = await startOwnerDeviceApprovalPreview(deviceConfig, enrollment);
+    assert.equal(proofService.address, "127.0.0.1");
+    assert.deepEqual(proofService.enrollment, verified);
+    sub.after(() => proofService.stop());
     const rates = path.join(dir, "synthetic-rate-dir"), session = path.join(dir, "unused-synthetic-session-dir");
     await fs.mkdir(rates, { mode: 0o700 });
     const rateKey = Buffer.alloc(32, 7), apiKey = "synthetic-bridge-api-key-000000000000", token = "synthetic-jarvis-token-000000000000";
@@ -145,7 +173,7 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
       jarvisGatewayToken: token, createEngine: async () => engine, listen: server => listenBridge(server, 0),
       signedOwner: { audience, publicKey: keys.publicKey,
         requestProof: () => { throw new Error("Alternate proof callback must not be used"); } },
-      ownerProofTransport: { ...cfg, endpoint: "https://127.0.0.1:" + proofServer.address().port + "/v1/owner-proof" } };
+      ownerProofTransport: { ...cfg, endpoint: "https://127.0.0.1:" + proofService.port + "/v1/owner-proof" } };
     const config = { mode: "local-preview", allowLive: true, owner, apiKey, sessionDir: session };
     let preview = await startPrivateTransportDurableJarvisPreview(config, options);
     sub.after(() => preview.stop());
@@ -207,5 +235,17 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
     assert.equal(sends, 10);
     // The injected fake engine never creates or reads a session directory.
     assert.equal(await fs.stat(session).then(() => true, () => false), false);
+    // Owner-device service shutdown itself cancels a local prompt and closes
+    // the transport. No approval may arrive after the service has stopped.
+    block = true;
+    const deviceStarted = new Promise(resolve => { promptStarted = resolve; });
+    const deviceCancelled = new Promise(resolve => { promptAborted = resolve; });
+    const finalApproval = approve();
+    await deviceStarted;
+    await Promise.all([proofService.stop(), proofService.stop()]);
+    await deviceCancelled;
+    assert.equal(await finalApproval, null);
+    assert.equal(await approve(), null);
+    assert.equal(sends, 10);
   });
 });
