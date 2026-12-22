@@ -58,6 +58,7 @@ async function startPreview(config, {
     const guarded = {
       get state() { return allowed() ? "open" : "close"; },
       get user() { return allowed() ? engine.user : undefined; },
+      subscribeSessionInvalidation(callback) { return engine.subscribeSessionInvalidation?.(callback); },
       getChats(account) { if (!allowed() || account !== safe.owner) throw new Error("Owner account unavailable"); return engine.getChats(account); },
       subscribeSelfEvents(account, fn) { if (!allowed() || account !== safe.owner) throw new Error("Owner account unavailable"); return engine.subscribeSelfEvents(account, fn); },
       decryptSelfMedia(account, id) { return allowed() && account === safe.owner ? engine.decryptSelfMedia(account, id) : null; },

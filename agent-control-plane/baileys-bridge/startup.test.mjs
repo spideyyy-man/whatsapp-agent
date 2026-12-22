@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { EventEmitter } from "node:events";
+import { createConnection } from "./connection.mjs";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createTerminalOwnerConfirmation } from "./terminal-approval.mjs";
 import { validatePreviewConfig, startLocalPreview, startSignedOwnerPreview } from "./startup.mjs";
@@ -132,4 +134,38 @@ test("terminal owner prompt receives external cancellation, closes and denies la
   finish("APPROVE 1234abcd");
   assert.equal(await pending, false);
   assert.equal(closed, 1);
+});
+
+test("guarded startup revokes approval after transient reconnect to the same owner", async t => {
+  let timer;
+  const sockets = [], attempts = [];
+  const engine = createConnection({
+    connect: async () => {
+      const s = { ev: new EventEmitter(), user: { id: cfg.owner }, end() {},
+        sendMessage: (...args) => { attempts.push(args); return { key: { id: "fixture-confirmation" } }; } };
+      sockets.push(s); return s;
+    },
+    saveCredentials: async () => {}, isLoggedOut: () => false, enableReadCompatibility: true,
+    schedule: fn => { timer = fn; return 1; }, cancel: () => { timer = undefined; }
+  });
+  const preview = await startLocalPreview(cfg, options(engine));
+  t.after(() => preview.stop());
+  const open = socket => {
+    socket.ev.emit("connection.update", { connection: "open" });
+    socket.ev.emit("chats.upsert", [{ id: "000002@s.whatsapp.net", name: "Fixture" }]);
+  };
+  open(sockets[0]);
+  const body = { to: "000002@c.us", content: "fixture" };
+  const approvalId = await preview.requestApproval(body);
+  assert.equal(typeof approvalId, "string");
+  sockets[0].ev.emit("connection.update", { connection: "close" });
+  timer();
+  await new Promise(resolve => setImmediate(resolve));
+  open(sockets[1]);
+  const response = await fetch("http://127.0.0.1:" + preview.server.address().port + "/api/messages/sendText", {
+    method: "POST", headers: { "x-api-key": cfg.apiKey, "content-type": "application/json" },
+    body: JSON.stringify({ ...body, approvalId })
+  });
+  assert.equal(response.status, 403);
+  assert.deepEqual(attempts, []);
 });

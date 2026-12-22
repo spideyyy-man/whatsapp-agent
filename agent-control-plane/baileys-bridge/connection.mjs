@@ -8,6 +8,11 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
   let socket, timer, pending, generation = 0, attempts = 0;
   let state = "close", stopped = true, storageFailed = false;
   let writes = Promise.resolve();
+  const invalidationListeners = new Set();
+  function invalidateSession() {
+    for (const callback of invalidationListeners) { try { callback(); } catch { report(); } }
+    readModel?.reset();
+  }
   const readModel = enableReadCompatibility ? createReadModel() : null;
   const currentAccount = () => state === "open" ? normalizeAccountId(socket?.user?.id) : "";
   const report = () => { try { onError(new Error("Bridge operation failed")); } catch {} };
@@ -30,8 +35,8 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
     timer = undefined;
     const active = socket;
     socket = undefined;
-    readModel?.reset();
     state = "storage_error";
+    invalidateSession();
     dispose(active);
     report();
   }
@@ -48,7 +53,7 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
         socket = s;
         if (readModel) {
           const active = fn => payload => {
-            if (socket === s && !stopped && state === "open") {
+            if (socket === s && token === generation && !stopped && state === "open") {
               try { fn(currentAccount(), payload); } catch { report(); }
             }
           };
@@ -58,19 +63,19 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
           s.ev.on("messages.upsert", active(readModel.ingest));
         }
         s.ev.on("creds.update", () => {
-          if (socket !== s || stopped) return;
+          if (socket !== s || token !== generation || stopped) return;
           writes = writes.then(() => storageFailed ? undefined : saveCredentials()).catch(failStorage);
         });
         s.ev.on("connection.update", update => {
-          if (socket !== s || stopped) return;
+          if (socket !== s || token !== generation || stopped) return;
           if (update.connection === "open") {
             if (state !== "open") { state = "open"; readModel?.reset(currentAccount()); }
             attempts = 0;
           }
           if (update.connection === "close") {
             socket = undefined;
-            readModel?.reset();
             state = "close";
+            invalidateSession();
             if (isLoggedOut(update.lastDisconnect?.error)) {
               stopped = true;
               state = "logged_out";
@@ -90,6 +95,11 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
   return {
     get state() { return state; },
     failStorage,
+    subscribeSessionInvalidation(callback) {
+      if (typeof callback !== "function") throw new Error("Invalid session listener");
+      invalidationListeners.add(callback);
+      return () => invalidationListeners.delete(callback);
+    },
     get user() { return state === "open" ? socket?.user : undefined; },
     getChats(account) {
       if (!readModel || account !== currentAccount()) throw new Error("Chat directory unavailable");
@@ -135,8 +145,8 @@ export function createConnection({ connect, saveCredentials, isLoggedOut,
       timer = undefined;
       const s = socket;
       socket = undefined;
-      readModel?.reset();
       state = storageFailed ? "storage_error" : "close";
+      invalidateSession();
       dispose(s);
       await pending;
       await writes;

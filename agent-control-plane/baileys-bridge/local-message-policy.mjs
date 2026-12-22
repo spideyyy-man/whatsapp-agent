@@ -14,6 +14,10 @@ export function createLocalMessagePolicy({ engine, getChats, confirmOwner, audit
       [getChats, confirmOwner, audit].some(fn => typeof fn !== "function")) throw new Error("Trusted local policy required");
   const grants = new Map(), reserved = new Map();
   let prompting = false, epoch = 0, activePrompt;
+  // A transport disconnect invalidates both issued and already reserved
+  // grants, even if the same account returns before the grant expires.
+  function revokeAll() { epoch++; grants.clear(); reserved.clear(); activePrompt?.abort(); }
+  engine.subscribeSessionInvalidation?.(revokeAll);
   function prune() {
     for (const map of [grants, reserved]) {
       for (const [id, grant] of map) if (grant.expires <= now()) map.delete(id);
@@ -40,7 +44,7 @@ export function createLocalMessagePolicy({ engine, getChats, confirmOwner, audit
   });
   return Object.freeze({
     messagePolicy,
-    revokeAll() { epoch++; grants.clear(); reserved.clear(); activePrompt?.abort(); },
+    revokeAll,
     async requestApproval(body, { signal } = {}) {
       prune();
       if (prompting || signal?.aborted || (signal !== undefined && !(signal instanceof AbortSignal)) ||

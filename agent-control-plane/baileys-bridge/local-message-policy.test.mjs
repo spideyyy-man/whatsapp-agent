@@ -92,3 +92,53 @@ test("revoke and requester disconnect propagate to the owner prompt; no cancelle
     assert.deepEqual(f.calls, []);
   } finally { await f.engine.stop(); }
 });
+
+test("connection loss revokes issued and reserved grants and aborts pending owner consent", async () => {
+  let timer, finish, observed, defer = false;
+  const sockets = [], calls = [];
+  const engine = createConnection({
+    connect: async () => {
+      const s = { ev: new EventEmitter(), user: { id: "000001:1@s.whatsapp.net" }, end() {},
+        sendMessage: (...args) => { calls.push(args); return { key: { id: "fixture-confirmation" } }; } };
+      sockets.push(s); return s;
+    },
+    saveCredentials: async () => {}, isLoggedOut: () => false,
+    schedule: fn => { timer = fn; return 1; }, cancel: () => { timer = undefined; }
+  });
+  const local = createLocalMessagePolicy({ engine, getChats: () => [{ id: body.to, name: "Fixture" }],
+    confirmOwner: (_intent, { signal }) => {
+      if (!defer) return true;
+      observed = signal;
+      return new Promise(resolve => { finish = resolve; });
+    }, audit: () => true });
+  await engine.start();
+  sockets[0].ev.emit("connection.update", { connection: "open" });
+  try {
+    const issued = await local.requestApproval(body);
+    const reserved = await local.requestApproval(body);
+    assert.equal(local.messagePolicy.consumeApproval(intent(reserved)), true);
+    defer = true;
+    const pending = local.requestApproval(body);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(observed.aborted, false);
+    sockets[0].ev.emit("connection.update", { connection: "close" });
+    assert.equal(observed.aborted, true);
+    timer();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sockets.length, 2);
+    sockets[1].ev.emit("connection.update", { connection: "open" });
+    // A late positive response from the previous connection cannot issue a grant.
+    finish(true);
+    assert.equal(await pending, null);
+    assert.equal(local.messagePolicy.consumeApproval(intent(issued)), false);
+    await assert.rejects(local.messagePolicy.sendText(intent(reserved), reserved));
+    assert.deepEqual(calls, []);
+    // A fresh approval in the new connection still works with the fake socket.
+    defer = false;
+    const fresh = await local.requestApproval(body);
+    assert.equal(typeof fresh, "string");
+    assert.equal(local.messagePolicy.consumeApproval(intent(fresh)), true);
+    await local.messagePolicy.sendText(intent(fresh), fresh);
+    assert.equal(calls.length, 1);
+  } finally { await engine.stop(); }
+});
