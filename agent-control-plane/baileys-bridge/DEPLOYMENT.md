@@ -67,3 +67,8 @@ directory after inspection. CI exercises separate processes, not a host reboot
 or storage-provider failure. This probe cannot prove backup/restore rollback
 resistance, power-loss guarantees, ACL behavior beyond the Linux checks, or
 plan eligibility. Record actual host evidence before enabling a real session.
+
+The cancellation and signed-consent path is regression-tested through real
+loopback mutual TLS and an injected synthetic engine, including disconnected
+HTTP callers and preview shutdown. This does not enroll an actual owner
+or authorize pairing, and the private cross-device path remains unverified.

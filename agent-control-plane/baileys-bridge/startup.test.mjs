@@ -111,3 +111,25 @@ test("signed preview refuses fallback and keeps the HTTP endpoint approval-gated
   assert.equal(attempts, 1);
   assert.equal(await preview.requestApproval({ to: "000009@c.us", content: body.content }), null);
 });
+
+test("terminal owner prompt receives external cancellation, closes and denies late approval", async () => {
+  let opened = 0, closed = 0, finish, passedSignal;
+  const confirm = createTerminalOwnerConfirmation({
+    input: { isTTY: true }, output: { isTTY: true, write() {} }, challenge: () => "1234abcd",
+    openInterface: () => {
+      opened++;
+      return { question: (_prompt, { signal }) => { passedSignal = signal; return new Promise(resolve => { finish = resolve; }); },
+        close: () => { closed++; } };
+    }
+  });
+  assert.equal(await confirm(intent, { signal: AbortSignal.abort() }), false);
+  assert.equal(opened, 0);
+  const cancel = new AbortController();
+  const pending = confirm(intent, { signal: cancel.signal });
+  assert.equal(passedSignal.aborted, false);
+  cancel.abort();
+  assert.equal(passedSignal.aborted, true);
+  finish("APPROVE 1234abcd");
+  assert.equal(await pending, false);
+  assert.equal(closed, 1);
+});

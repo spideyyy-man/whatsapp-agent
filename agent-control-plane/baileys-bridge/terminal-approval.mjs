@@ -14,9 +14,11 @@ export function createTerminalOwnerConfirmation({
   input = process.stdin, output = process.stdout, openInterface = createInterface,
   challenge = () => randomBytes(4).toString("hex"), timeoutMs = 60_000
 } = {}) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new Error("Bounded owner confirmation timeout required");
   let active = false;
-  return async intent => {
-    if (!input.isTTY || !output.isTTY || active) return false;
+  return async (intent, { signal } = {}) => {
+    if (!input.isTTY || !output.isTTY || active || signal?.aborted ||
+        (signal !== undefined && !(signal instanceof AbortSignal))) return false;
     const code = challenge();
     if (typeof code !== "string" || !/^[0-9a-f]{8}$/.test(code)) return false;
     if (!intent || typeof intent.account !== "string" || typeof intent.jid !== "string" ||
@@ -24,14 +26,17 @@ export function createTerminalOwnerConfirmation({
     active = true;
     let dialog;
     try {
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const cancellation = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      if (cancellation.aborted) return false;
       dialog = openInterface({ input, output, terminal: true });
       output.write("\nWhatsApp message approval (single use)\nAccount: " + visible(intent.account) +
         "\nRecipient: " + visible(intent.recipientName) + " " + visible(intent.jid) +
         "\nExact text: " + visible(intent.text) + "\n");
       const answer = await dialog.question("Type APPROVE " + code + " to approve, or anything else to deny: ", {
-        signal: AbortSignal.timeout(timeoutMs)
+        signal: cancellation
       });
-      return answer === "APPROVE " + code;
+      return !cancellation.aborted && answer === "APPROVE " + code;
     } catch { return false; }
     finally { try { dialog?.close(); } catch {} active = false; }
   };

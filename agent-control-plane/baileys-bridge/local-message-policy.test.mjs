@@ -62,3 +62,33 @@ test("account change or revoke during owner prompt cannot issue grant", async ()
   assert.equal(await pending, null);
   await f.engine.stop();
 });
+
+test("revoke and requester disconnect propagate to the owner prompt; no cancelled grant is issued", async () => {
+  let observed, finish, calls = 0;
+  const f = fixture((_intent, { signal }) => {
+    calls++; observed = signal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await open(f);
+  try {
+    assert.equal(await f.local.requestApproval(body, { signal: AbortSignal.abort() }), null);
+    assert.equal(calls, 0);
+    const pending = f.local.requestApproval(body);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(observed.aborted, false);
+    f.local.revokeAll();
+    assert.equal(observed.aborted, true);
+    assert.equal(await f.local.requestApproval(body), null);
+    finish(true);
+    assert.equal(await pending, null);
+    const client = new AbortController();
+    const second = f.local.requestApproval(body, { signal: client.signal });
+    await new Promise(resolve => setImmediate(resolve));
+    client.abort();
+    assert.equal(observed.aborted, true);
+    finish(true);
+    assert.equal(await second, null);
+    assert.equal(calls, 2);
+    assert.deepEqual(f.calls, []);
+  } finally { await f.engine.stop(); }
+});

@@ -8,6 +8,9 @@ import { createHash, generateKeyPairSync, X509Certificate, randomBytes } from "n
 import { createOwnerProofClient, createOwnerProofServer, listenOwnerProofServer } from "./owner-proof-transport.mjs";
 import { createSignedOwnerConfirmation } from "./signed-owner-approval.mjs";
 import { createOwnerDeviceSigner } from "./owner-device-signer.mjs";
+import { startPrivateTransportDurableJarvisPreview } from "./startup.mjs";
+import { provisionRateLedger } from "./rate-ledger.mjs";
+import { listenBridge } from "./http.mjs";
 
 const owner = "000001@c.us", audience = "synthetic-mtls-install";
 const intent = { account: owner, jid: "000002@s.whatsapp.net", recipientName: "Fixture", text: "Synthetic message" };
@@ -60,7 +63,7 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
       }
       return allowed;
     } });
-    const server = createOwnerProofServer({ tls: ownerTls, bridgeFingerprint: fingerprint(bridgeTls.cert),
+  const server = createOwnerProofServer({ tls: ownerTls, bridgeFingerprint: fingerprint(bridgeTls.cert),
     signer: async (...args) => { const proof = await signer(...args); if (blocked) onProof(proof); return proof; } });
   await listenOwnerProofServer(server, 0);
   t.after(async () => {
@@ -101,4 +104,108 @@ test("Linux real mutual TLS handshake with disposable synthetic certificates and
   await aborted;
   resolvePrompt(true);
   assert.deepEqual(await signed, { decision: "deny" });
+
+  await t.test("full private TLS composition denies unauthorized requests, cancels on HTTP disconnect and shutdown, preserves quotas", { timeout: 20_000 }, async sub => {
+    // Everything below uses a stub engine and disposable credentials. The
+    // actual engine constructor and transport are never called.
+    let state = "close", sends = 0, prompts = 0, allow = false, promptStarted, promptAborted, signalSeen;
+    let block = false;
+    const localSigner = createOwnerDeviceSigner({ owner, audience, privateKey: keys.privateKey,
+      confirmOwner: (actual, { signal }) => {
+        prompts++;
+        assert.deepEqual(actual, intent);
+        if (!block) return allow;
+        signalSeen = signal;
+        return new Promise(resolve => {
+          signal.addEventListener("abort", () => { promptAborted(); resolve(false); }, { once: true });
+          promptStarted();
+        });
+      } });
+    const proofServer = createOwnerProofServer({ tls: ownerTls, bridgeFingerprint: fingerprint(bridgeTls.cert), signer: localSigner });
+    await listenOwnerProofServer(proofServer, 0);
+    sub.after(async () => {
+      proofServer.closeAllConnections();
+      await new Promise(resolve => proofServer.close(resolve));
+    });
+    const rates = path.join(dir, "synthetic-rate-dir"), session = path.join(dir, "unused-synthetic-session-dir");
+    await fs.mkdir(rates, { mode: 0o700 });
+    const rateKey = Buffer.alloc(32, 7), apiKey = "synthetic-bridge-api-key-000000000000", token = "synthetic-jarvis-token-000000000000";
+    const verifyPrivateDirectory = async directory => [rates, session].includes(directory);
+    await provisionRateLedger({ directory: rates, owner, key: rateKey, verifyPrivateDirectory, authorizeProvision: async () => true });
+    const engine = { get state() { return state; }, get user() { return { id: owner }; },
+      async start() { state = "open"; }, async stop() { state = "close"; },
+      getChats: () => [{ id: "000002@c.us", name: "Fixture" }],
+      async sendText(actual) {
+        assert.deepEqual(actual, { account: owner, jid: intent.jid, text: intent.text });
+        sends++; return { key: { id: "synthetic-only" } };
+      },
+      subscribeSelfEvents: () => () => {}, decryptSelfMedia: async () => null };
+    const options = { rateStorage: { directory: rates, key: rateKey },
+      sessionKey: Buffer.alloc(32, 3), verifyPrivateDirectory, logger: { child() {} }, audit: () => true,
+      jarvisGatewayToken: token, createEngine: async () => engine, listen: server => listenBridge(server, 0),
+      signedOwner: { audience, publicKey: keys.publicKey,
+        requestProof: () => { throw new Error("Alternate proof callback must not be used"); } },
+      ownerProofTransport: { ...cfg, endpoint: "https://127.0.0.1:" + proofServer.address().port + "/v1/owner-proof" } };
+    const config = { mode: "local-preview", allowLive: true, owner, apiKey, sessionDir: session };
+    let preview = await startPrivateTransportDurableJarvisPreview(config, options);
+    sub.after(() => preview.stop());
+    const post = (route, headers, body, signal) => fetch("http://127.0.0.1:" + preview.server.address().port + route, {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body), signal
+    });
+    const body = { to: "000002@c.us", text: intent.text, source: "jarvis" };
+    const gateway = (payload = body, signal, credential = token) => post("/api/gateway/whatsapp/send", { "x-gateway-token": credential }, payload, signal);
+    const approve = () => preview.requestApproval({ to: body.to, content: body.text });
+    const direct = approvalId => post("/api/messages/sendText", { "x-api-key": apiKey }, { to: body.to, content: body.text, approvalId });
+    assert.equal((await gateway(body, undefined, "wrong")).status, 401);
+    assert.equal((await gateway({ ...body, to: "000009@c.us" })).status, 403);
+    assert.equal(prompts, 0);
+    assert.equal((await gateway()).status, 403);
+    assert.equal(sends, 0);
+    assert.equal(prompts, 1);
+    block = true;
+    const started = new Promise(resolve => { promptStarted = resolve; });
+    const cancelled = new Promise(resolve => { promptAborted = resolve; });
+    const client = new AbortController();
+    const response = gateway(body, client.signal);
+    const abortedResponse = assert.rejects(response, { name: "AbortError" });
+    await started;
+    client.abort();
+    await abortedResponse;
+    await cancelled;
+    assert.equal(signalSeen.aborted, true);
+    assert.equal(sends, 0);
+    // Wait for the signed callback to settle (the next test uses a new preview).
+    block = false;
+    await preview.stop();
+    preview = await startPrivateTransportDurableJarvisPreview(config, options);
+    allow = true;
+    // Abort an owner prompt via the preview lifecycle; no late grant survives.
+    block = true;
+    const shutdownStarted = new Promise(resolve => { promptStarted = resolve; });
+    const shutdownCancelled = new Promise(resolve => { promptAborted = resolve; });
+    const pendingApproval = approve();
+    await shutdownStarted;
+    await preview.stop();
+    assert.equal(await pendingApproval, null);
+    await shutdownCancelled;
+    assert.equal(sends, 0);
+    block = false;
+    preview = await startPrivateTransportDurableJarvisPreview(config, options);
+    for (let i = 0; i < 9; i++) {
+      const grant = await approve();
+      assert.equal(typeof grant, "string");
+      assert.equal((await direct(grant)).status, 200);
+      if (i === 0) assert.equal((await direct(grant)).status, 403);
+    }
+    assert.equal((await gateway()).status, 200);
+    assert.equal(sends, 10);
+    await preview.stop();
+    preview = await startPrivateTransportDurableJarvisPreview(config, options);
+    const previousPrompts = prompts;
+    assert.equal((await gateway()).status, 429);
+    assert.equal(prompts, previousPrompts);
+    assert.equal(sends, 10);
+    // The injected fake engine never creates or reads a session directory.
+    assert.equal(await fs.stat(session).then(() => true, () => false), false);
+  });
 });

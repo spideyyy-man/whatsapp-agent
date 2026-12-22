@@ -44,12 +44,16 @@ export function createSignedOwnerConfirmation({ owner, audience, publicKey, requ
     if (key?.type !== "public" || key.asymmetricKeyType !== "ed25519") throw new Error();
   } catch { throw new Error("Ed25519 owner public key required"); }
   let active = false;
-  return async intent => {
-    if (active || !validIntent(intent) || intent.account !== owner) return false;
+  return async (intent, { signal } = {}) => {
+    if (active || signal?.aborted || (signal !== undefined && !(signal instanceof AbortSignal)) ||
+        !validIntent(intent) || intent.account !== owner) return false;
     active = true;
     let timer, pending;
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
     try {
+      if (signal?.aborted) return false;
       const issuedAt = Date.now(), started = performance.now();
       // Build from trusted policy intent; never echo a client-provided challenge.
       const challenge = Object.freeze({ version: 1, audience, nonce: randomBytes(32).toString("hex"),
@@ -57,9 +61,10 @@ export function createSignedOwnerConfirmation({ owner, audience, publicKey, requ
         recipientName: intent.recipientName, text: intent.text });
       const bytes = ownerApprovalBytes(challenge);
       const deadline = new Promise(resolve => {
-        timer = setTimeout(() => { controller.abort(); resolve(null); }, timeoutMs);
+        controller.signal.addEventListener("abort", () => resolve(null), { once: true });
+        timer = setTimeout(abort, timeoutMs);
       });
-      pending = Promise.resolve().then(() => requestProof(challenge, { signal: controller.signal })).catch(() => null);
+      pending = Promise.resolve().then(() => controller.signal.aborted ? null : requestProof(challenge, { signal: controller.signal })).catch(() => null);
       const proof = await Promise.race([pending, deadline]);
       if (controller.signal.aborted || Date.now() < issuedAt || Date.now() >= challenge.expiresAt ||
           performance.now() - started >= timeoutMs || proof?.decision !== "approve" ||
@@ -70,6 +75,7 @@ export function createSignedOwnerConfirmation({ owner, audience, publicKey, requ
     } catch { return false; }
     finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       controller.abort();
       // A broker ignoring cancellation must not accumulate in-flight prompts.
       if (pending) void pending.then(() => { active = false; });

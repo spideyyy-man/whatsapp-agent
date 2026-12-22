@@ -13,7 +13,7 @@ export function createLocalMessagePolicy({ engine, getChats, confirmOwner, audit
   if (!engine || typeof engine.sendText !== "function" ||
       [getChats, confirmOwner, audit].some(fn => typeof fn !== "function")) throw new Error("Trusted local policy required");
   const grants = new Map(), reserved = new Map();
-  let prompting = false, epoch = 0;
+  let prompting = false, epoch = 0, activePrompt;
   function prune() {
     for (const map of [grants, reserved]) {
       for (const [id, grant] of map) if (grant.expires <= now()) map.delete(id);
@@ -40,10 +40,11 @@ export function createLocalMessagePolicy({ engine, getChats, confirmOwner, audit
   });
   return Object.freeze({
     messagePolicy,
-    revokeAll() { epoch++; grants.clear(); reserved.clear(); },
-    async requestApproval(body) {
+    revokeAll() { epoch++; grants.clear(); reserved.clear(); activePrompt?.abort(); },
+    async requestApproval(body, { signal } = {}) {
       prune();
-      if (prompting || grants.size + reserved.size >= 32) return null;
+      if (prompting || signal?.aborted || (signal !== undefined && !(signal instanceof AbortSignal)) ||
+          grants.size + reserved.size >= 32) return null;
       const parsed = parseTextRequest(body);
       if (!parsed || parsed.text.length > MAX_TEXT || !/^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(parsed.jid)) return null;
       const checked = validateText(parsed.text), account = readyAccount(engine);
@@ -51,16 +52,20 @@ export function createLocalMessagePolicy({ engine, getChats, confirmOwner, audit
       const intent = Object.freeze({ account, jid: parsed.jid, text: checked.text });
       const token = epoch;
       prompting = true;
+      const controller = new AbortController();
+      activePrompt = controller;
+      const cancellation = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
       try {
         const rows = await getChats(account);
         const recipient = chatRows(rows).find(row => row.id === normalizeAccountId(intent.jid));
-        if (!recipient || token !== epoch || readyAccount(engine) !== account) return null;
-        if (await confirmOwner(Object.freeze({ ...intent, recipientName: recipient.name })) !== true) return null;
-        if (token !== epoch || readyAccount(engine) !== account) return null;
+        if (!recipient || cancellation.aborted || token !== epoch || readyAccount(engine) !== account) return null;
+        if (await confirmOwner(Object.freeze({ ...intent, recipientName: recipient.name }), { signal: cancellation }) !== true) return null;
+        if (cancellation.aborted || token !== epoch || readyAccount(engine) !== account) return null;
         const approvalId = randomBytes(24).toString("hex");
         grants.set(approvalId, { hash: hash(intent), expires: now() + 60_000 });
         return approvalId;
-      } finally { prompting = false; }
+      } catch { return null; }
+      finally { controller.abort(); activePrompt = undefined; prompting = false; }
     }
   });
 }

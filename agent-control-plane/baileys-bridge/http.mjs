@@ -136,9 +136,16 @@ export function createBridgeServer({ engine, apiKey, messagePolicy, readPolicy, 
           if (!req.complete || res.destroyed || currentAccount() !== account) return reply(503, { error: "not_ready" });
           // Trusted runtime issues only after independent signed consent; the
           // JARVIS token and client arguments alone can never mint a grant.
-          const approvalId = await jarvis.requestApproval({ to: body.to, content: parsed.text });
-          if (!validApprovalId(approvalId)) return reply(403, { error: "approval_required" });
-          return await dispatch(req, res, reply, parsed, approvalId, account, true);
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          res.once("close", abort);
+          try {
+            if (res.destroyed) return;
+            const approvalId = await jarvis.requestApproval({ to: body.to, content: parsed.text }, { signal: controller.signal });
+            if (controller.signal.aborted || res.destroyed) return;
+            if (!validApprovalId(approvalId)) return reply(403, { error: "approval_required" });
+            return await dispatch(req, res, reply, parsed, approvalId, account, true);
+          } finally { res.removeListener("close", abort); controller.abort(); }
         }
         return reply(404, { error: "not_implemented" });
       }

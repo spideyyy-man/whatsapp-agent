@@ -70,7 +70,7 @@ async function startPreview(config, {
     if (stopping) throw new Error("Preview stopped");
     await engine.start();
     if (stopping) throw new Error("Preview stopped");
-    return Object.freeze({ server, stop, requestApproval: body => allowed() ? runtime.requestApproval(body) : Promise.resolve(null) });
+    return Object.freeze({ server, stop, requestApproval: (body, options) => allowed() ? runtime.requestApproval(body, options) : Promise.resolve(null) });
   } catch {
     await stop().catch(() => {});
     throw new Error("Baileys preview startup failed");

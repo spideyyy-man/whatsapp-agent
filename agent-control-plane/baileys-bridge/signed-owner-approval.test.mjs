@@ -83,3 +83,27 @@ test("timeout denies late proof and refuses overlapping or abandoned prompts", a
   resolve(proof(captured));
   assert.equal(await next, true);
 });
+
+test("external abort immediately denies a pending proof and prevents new prompts until the provider settles", async () => {
+  let finish, observed, calls = 0;
+  const confirm = make((challenge, { signal }) => {
+    calls++; observed = signal;
+    return new Promise(resolve => { finish = () => resolve(proof(challenge)); });
+  });
+  assert.equal(await confirm(intent, { signal: AbortSignal.abort() }), false);
+  assert.equal(calls, 0);
+  const cancel = new AbortController();
+  const pending = confirm(intent, { signal: cancel.signal });
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  cancel.abort();
+  assert.equal(observed.aborted, true);
+  assert.equal(await pending, false);
+  assert.equal(await confirm(intent), false);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  const next = confirm(intent);
+  await Promise.resolve();
+  finish();
+  assert.equal(await next, true);
+});

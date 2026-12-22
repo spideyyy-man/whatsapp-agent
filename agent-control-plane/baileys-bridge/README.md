@@ -147,3 +147,11 @@ No automatic tunnel, certificate enrollment, key loading, service installer,
 public bind, pairing or real connection is included. Linux CI generates
 disposable certificates in a temporary directory and tests loopback mutual
 TLS—these are not enrolled credentials or an external hosting test.
+
+Approval cancellation now flows from a disconnected JARVIS HTTP caller or
+preview revocation through the local policy, signed verifier, mutual TLS
+client and owner-device terminal prompt. A cancelled or late response cannot
+mint a grant; a provider that ignores cancellation cannot accumulate new
+prompts. The Linux CI suite exercises this chain with a disposable local CA,
+a fake engine, independent synthetic quotas and the real loopback HTTPS
+transport. No actual WhatsApp connection or device enrollment is needed.
